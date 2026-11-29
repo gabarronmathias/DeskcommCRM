@@ -21,6 +21,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { agentCreateSchema } from "@/lib/ai/guardrails-schema";
 import { agentMcpCreateSchema } from "@/lib/ai/agents/validation";
 import { projectPublishedAgentModels } from "@/lib/ai/agents/list-model";
+import { createAgentWithDraft } from "@/lib/ai/agents/create-with-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -111,68 +112,27 @@ export async function POST(req: NextRequest): Promise<Response> {
     const input = parsed.data;
     const v = input.version;
 
-    // Insert agent first (no published_version_id yet).
-    const { data: agentRow, error: agentErr } = await admin
-      .from("ai_agents")
-      .insert({
-        organization_id: activeOrg.orgId,
-        name: input.name,
-        description: input.description ?? null,
-        model: `${v.provider}/${v.model}`,
-        system_prompt: v.system_prompt,
-        is_active: true,
-        is_default: false,
-        kind: "mcp_agent",
-        priority: input.priority,
-        created_by: authUser.id,
-      })
-      .select(AGENT_COLUMNS)
-      .single();
-
-    if (agentErr || !agentRow) {
-      return fail("internal_error", "Erro ao criar agent.", 500, { requestId });
+    const created = await createAgentWithDraft(admin, {
+      orgId: activeOrg.orgId,
+      actorUserId: authUser.id,
+      name: input.name,
+      description: input.description ?? null,
+      priority: input.priority,
+      version: v,
+    });
+    if (!created.ok) {
+      return fail("internal_error", created.stage === "agent" ? "Erro ao criar agent." : "Erro ao criar versão inicial.", 500, {
+        requestId,
+        details: created.stage === "version" ? { agent_rolled_back: true, db_error: created.message } : undefined,
+      });
     }
 
-    const { data: versionRow, error: versionErr } = await admin
-      .from("ai_agent_versions")
-      .insert({
-        organization_id: activeOrg.orgId,
-        agent_id: agentRow.id,
-        version_number: 1,
-        system_prompt: v.system_prompt,
-        provider: v.provider,
-        model: v.model,
-        credential_id: v.credential_id,
-        tool_ids: v.tool_ids,
-        trigger_config: v.trigger_config ?? undefined,
-        channel_session_id: v.channel_session_id,
-        max_steps: v.max_steps,
-        token_budget: v.token_budget,
-        cost_budget_cents: v.cost_budget_cents,
-        history_message_window: v.history_message_window,
-        history_token_window: v.history_token_window,
-        handoff_keywords: v.handoff_keywords,
-        handoff_tool_enabled: v.handoff_tool_enabled,
-        cases_enabled: v.cases_enabled,
-        split_messages: v.split_messages,
-        split_max_chars: v.split_max_chars,
-        followup: v.followup,
-        status: "draft",
-        created_by: authUser.id,
-      })
-      .select(VERSION_COLUMNS)
-      .single();
-
-    if (versionErr || !versionRow) {
-      // Compensate: agent without v1 is unusable; archive it.
-      await admin
-        .from("ai_agents")
-        .update({ archived_at: new Date().toISOString() })
-        .eq("id", agentRow.id);
-      return fail("internal_error", "Erro ao criar versão inicial.", 500, {
-        requestId,
-        details: { agent_rolled_back: true, db_error: versionErr?.message },
-      });
+    const [{ data: agentRow }, { data: versionRow }] = await Promise.all([
+      admin.from("ai_agents").select(AGENT_COLUMNS).eq("id", created.agentId).eq("organization_id", activeOrg.orgId).single(),
+      admin.from("ai_agent_versions").select(VERSION_COLUMNS).eq("id", created.versionId).eq("organization_id", activeOrg.orgId).single(),
+    ]);
+    if (!agentRow || !versionRow) {
+      return fail("internal_error", "Agent criado, mas não foi possível carregar a versão inicial.", 500, { requestId });
     }
 
     void audit({

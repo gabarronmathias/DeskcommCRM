@@ -18,6 +18,8 @@ import {
   createCatalogProduct,
   goToOnboardingStep,
   publishSarahMemory,
+  provisionSarahAgent,
+  publishSarahAgent,
   saveCompanyProfile,
   saveOperationSettings,
   saveSarahDraftSettings,
@@ -66,10 +68,11 @@ type Product = {
 };
 type Category = { id: string; name: string; is_active: boolean; sort_order: number };
 type Check = { key: string; label: string; pass: boolean };
+type SarahAgent = { status: "not_provisioned" | "draft" | "published"; agentId: string | null; versionId: string | null; versionNumber: number | null };
 
 interface Props {
   organization: { id: string; slug: string; name: string; legalName: string };
-  initial: { company: Company; operation: Operation; sarah: Sarah; operator: Operator; completedSteps: string[]; currentStep: string; status: string | null; inviteStatus: "none" | "pending" | "accepted" };
+  initial: { company: Company; operation: Operation; sarah: Sarah; operator: Operator; completedSteps: string[]; currentStep: string; status: string | null; inviteStatus: "none" | "pending" | "accepted"; sarahAgent: SarahAgent };
   catalog: { categories: Category[]; products: Product[] };
   checklist: Check[];
   canActivate: boolean;
@@ -196,6 +199,24 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
     });
   }
 
+  function provisionSarah() {
+    startTransition(async () => {
+      const result = await provisionSarahAgent(organization.id, sarah);
+      if (!result.ok) { toast.error(result.error ?? "Não foi possível provisionar Sarah."); return; }
+      toast.success("Sarah e seu rascunho foram provisionados.");
+      router.refresh();
+    });
+  }
+
+  function publishSarahAgentVersion() {
+    startTransition(async () => {
+      const result = await publishSarahAgent(organization.id);
+      if (!result.ok) { toast.error(result.error ?? "Não foi possível publicar Sarah."); return; }
+      toast.success(`Sarah publicada na versão ${result.versionNumber}.`);
+      router.refresh();
+    });
+  }
+
   function activate() {
     startTransition(async () => {
       const result = await activateFoodservice(organization.id);
@@ -310,7 +331,14 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
           </div>}
 
           {step.key === "sarah" && <div className="space-y-4">
-            <p className="text-sm text-muted-foreground">As alterações ficam como rascunho ao salvar esta etapa. Só chegam à memória usada pela Sarah quando você clicar em publicar.</p>
+            <p className="text-sm text-muted-foreground">Salve as orientações e provisione o agente para criar ou atualizar o draft. Publicar Sarah ativa uma versão depois de validar a sessão Meta deste tenant.</p>
+            <div className="flex flex-wrap items-center gap-2 rounded-md border p-3" role="status" aria-live="polite">
+              <span className="text-sm font-medium">Agente Sarah:</span>
+              <Badge variant={initial.sarahAgent.status === "published" ? "success" : "warning"}>
+                {initial.sarahAgent.status === "published" ? `Publicada · v${initial.sarahAgent.versionNumber}`
+                  : initial.sarahAgent.status === "draft" ? `Rascunho · v${initial.sarahAgent.versionNumber}` : "Sarah não provisionada"}
+              </Badge>
+            </div>
             <Field label="Nome usado no atendimento"><Input value={sarah.name} onChange={(e) => setSarah({ ...sarah, name: e.target.value })} maxLength={80} /></Field>
             <Field label="Mensagem inicial"><Textarea value={sarah.greeting} onChange={(e) => setSarah({ ...sarah, greeting: e.target.value })} maxLength={1200} /></Field>
             <Field label="Regras importantes"><Textarea value={sarah.rules} onChange={(e) => setSarah({ ...sarah, rules: e.target.value })} maxLength={8000} /></Field>
@@ -322,7 +350,15 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
               <Button variant="outline" onClick={saveSarahDraft} disabled={pending}>{pending ? "Salvando..." : "Salvar rascunho"}</Button>
               <Button onClick={publishSarah} disabled={pending}>{pending ? "Publicando..." : "Publicar orientações da Sarah"}</Button>
             </div>
-            <div className="rounded-md border p-4"><p className="mb-3 text-sm">Crie ou revise o agente e publique a configuração com as ferramentas existentes do CRM.</p><ImpersonateButton organizationId={organization.id} displayName={organization.name} redirectTo="/app/ai/agents/new" /></div>
+            <div className="flex flex-wrap gap-3 border-t pt-4">
+              <Button variant="outline" onClick={provisionSarah} disabled={pending}>
+                {pending ? "Provisionando..." : initial.sarahAgent.status === "not_provisioned" ? "Provisionar Sarah" : "Atualizar rascunho Sarah"}
+              </Button>
+              {initial.sarahAgent.status === "draft" && <Button onClick={publishSarahAgentVersion} disabled={pending}>
+                {pending ? "Publicando..." : "Publicar Sarah"}
+              </Button>}
+              <p className="basis-full text-xs text-muted-foreground">O agente consulta o cardápio desta empresa e encaminha para a equipe usando o handoff genérico.</p>
+            </div>
           </div>}
 
           {step.key === "team" && <div className="space-y-4">

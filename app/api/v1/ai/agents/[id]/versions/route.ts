@@ -16,6 +16,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { versionCreateSchema } from "@/lib/ai/agents/validation";
 import { lerAmbiente } from "@/lib/instalacao/ambiente";
+import { createAgentVersionDraft } from "@/lib/ai/agents/create-with-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -94,79 +95,37 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
 
   const admin = createAdminClient();
 
-  // Ordering: insert with retry on 23505 (race com unique(agent_id,version_number)).
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const { data: maxRow } = await admin
-      .from("ai_agent_versions")
-      .select("version_number")
-      .eq("agent_id", id)
-      .eq("organization_id", activeOrg.orgId)
-      .order("version_number", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    // ⚠️ FALHA FECHADA: `credential_id: null` significa "usa a chave da
-    // instalação". Se ela não existir para este provedor, a versão seria
-    // publicada para morrer em toda mensagem — e o dono só descobriria com o
-    // primeiro cliente. O schema valida FORMA; quem conhece o ambiente do
-    // servidor é esta rota.
-    if (v.credential_id === null && lerAmbiente().chavesDeProvedor[v.provider] !== true) {
-      return fail(
-        "credential_required",
-        `Esta instalação não tem chave de ${v.provider} no ambiente. Cadastre uma chave em IA › Credenciais ou escolha outra empresa de inteligência artificial.`,
-        422,
-        { requestId },
-      );
-    }
-
-    const nextNumber = (maxRow?.version_number ?? 0) + 1;
-
-    const { data, error } = await admin
-      .from("ai_agent_versions")
-      .insert({
-        organization_id: activeOrg.orgId,
-        agent_id: id,
-        version_number: nextNumber,
-        system_prompt: v.system_prompt,
-        provider: v.provider,
-        model: v.model,
-        credential_id: v.credential_id,
-        tool_ids: v.tool_ids,
-        trigger_config: v.trigger_config ?? undefined,
-        channel_session_id: v.channel_session_id,
-        max_steps: v.max_steps,
-        token_budget: v.token_budget,
-        cost_budget_cents: v.cost_budget_cents,
-        history_message_window: v.history_message_window,
-        history_token_window: v.history_token_window,
-        handoff_keywords: v.handoff_keywords,
-        handoff_tool_enabled: v.handoff_tool_enabled,
-        cases_enabled: v.cases_enabled,
-        split_messages: v.split_messages,
-        split_max_chars: v.split_max_chars,
-        followup: v.followup,
-        status: "draft",
-        created_by: authUser.id,
-      })
-      .select(VERSION_COLUMNS)
-      .single();
-
-    if (!error && data) {
-      void audit({
-        action: "ai_agent.version_created",
-        actorUserId: authUser.id,
-        organizationId: activeOrg.orgId,
-        resourceType: "ai_agent_version",
-        resourceId: data.id,
-        requestId,
-        metadata: { agent_id: id, version_number: nextNumber },
-      });
-      return ok(data, { status: 201, requestId });
-    }
-    if (error?.code !== "23505") {
-      return fail("internal_error", "Erro ao criar version.", 500, { requestId });
-    }
+  // ⚠️ FALHA FECHADA: null usa chave da instalação; sem ela o agente ficaria
+  // publicado, mas não responderia. O ambiente é validado antes de gravar.
+  if (v.credential_id === null && lerAmbiente().chavesDeProvedor[v.provider] !== true) {
+    return fail(
+      "credential_required",
+      `Esta instalação não tem chave de ${v.provider} no ambiente. Cadastre uma chave em IA › Credenciais ou escolha outra empresa de inteligência artificial.`,
+      422,
+      { requestId },
+    );
   }
 
-  return fail("internal_error", "Conflito de versionamento — tente novamente.", 500, { requestId });
+  const result = await createAgentVersionDraft(admin, {
+    orgId: activeOrg.orgId,
+    agentId: id,
+    actorUserId: authUser.id,
+    version: v,
+  });
+  if (!result.ok) return fail("internal_error", "Erro ao criar version.", 500, { requestId });
+
+  const { data } = await admin.from("ai_agent_versions").select(VERSION_COLUMNS)
+    .eq("organization_id", activeOrg.orgId).eq("agent_id", id).eq("id", result.id).single();
+  if (!data) return fail("internal_error", "Version criada, mas não foi possível carregá-la.", 500, { requestId });
+
+  void audit({
+    action: "ai_agent.version_created",
+    actorUserId: authUser.id,
+    organizationId: activeOrg.orgId,
+    resourceType: "ai_agent_version",
+    resourceId: data.id,
+    requestId,
+    metadata: { agent_id: id, version_number: result.version_number },
+  });
+  return ok(data, { status: 201, requestId });
 }

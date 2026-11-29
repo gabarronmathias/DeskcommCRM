@@ -4,6 +4,8 @@ import { OnboardingWizard } from "./_client";
 import {
   goToOnboardingStep,
   publishSarahMemory,
+  provisionSarahAgent,
+  publishSarahAgent,
   saveSarahDraftSettings,
   saveOperatorSettings,
   sendOperatorInvite,
@@ -20,6 +22,8 @@ vi.mock("@/app/actions/admin/onboarding", () => ({
   createCatalogProduct: vi.fn(),
   goToOnboardingStep: vi.fn().mockResolvedValue({ ok: true }),
   publishSarahMemory: vi.fn().mockResolvedValue({ ok: true, versionNumber: 1, unchanged: false }),
+  provisionSarahAgent: vi.fn().mockResolvedValue({ ok: true, status: "draft", versionNumber: 1 }),
+  publishSarahAgent: vi.fn().mockResolvedValue({ ok: true, status: "published", versionNumber: 1 }),
   saveCompanyProfile: vi.fn(),
   saveOperationSettings: vi.fn(),
   saveSarahDraftSettings: vi.fn().mockResolvedValue({ ok: true }),
@@ -38,6 +42,7 @@ const props = {
       priority_products: "", upsell_guidance: "", handoff_guidance: "",
     },
     operator: {}, completedSteps: [], currentStep: "sarah", status: null, inviteStatus: "none" as const,
+    sarahAgent: { status: "not_provisioned" as const, agentId: null, versionId: null, versionNumber: null },
   },
   catalog: { categories: [], products: [] },
   checklist: [], canActivate: false, activeProducts: 0,
@@ -49,6 +54,8 @@ describe("navegação e publicação da memória da Sarah", () => {
     vi.mocked(goToOnboardingStep).mockResolvedValue({ ok: true });
     vi.mocked(saveSarahDraftSettings).mockResolvedValue({ ok: true });
     vi.mocked(publishSarahMemory).mockResolvedValue({ ok: true, versionNumber: 1, unchanged: false });
+    vi.mocked(provisionSarahAgent).mockResolvedValue({ ok: true, status: "draft", versionNumber: 1 });
+    vi.mocked(publishSarahAgent).mockResolvedValue({ ok: true, status: "published", versionNumber: 1 });
   });
 
   it("Voltar só muda a etapa local e não salva nem publica as orientações", async () => {
@@ -137,5 +144,20 @@ describe("navegação e publicação da memória da Sarah", () => {
     fireEvent.click(screen.getByRole("button", { name: "Publicar orientações da Sarah" }));
 
     await waitFor(() => expect(publishSarahMemory).toHaveBeenCalledWith("org-1", props.initial.sarah));
+  });
+
+  it("mostra Sarah não provisionada e cria o draft pela ação administrativa", async () => {
+    render(<OnboardingWizard {...props} />);
+    expect(screen.getByText("Sarah não provisionada")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Provisionar Sarah" }));
+    await waitFor(() => expect(provisionSarahAgent).toHaveBeenCalledWith("org-1", props.initial.sarah));
+  });
+
+  it("mostra o draft e permite publicar pela ação explícita", async () => {
+    render(<OnboardingWizard {...props} initial={{ ...props.initial,
+      sarahAgent: { status: "draft", agentId: "agent-1", versionId: "version-1", versionNumber: 1 },
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Publicar Sarah" }));
+    await waitFor(() => expect(publishSarahAgent).toHaveBeenCalledWith("org-1"));
   });
 });

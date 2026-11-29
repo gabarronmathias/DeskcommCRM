@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { buildOnboardingChecklist } from "@/lib/admin-onboarding/checklist";
 import { companyProfileSchema, operationSchema, operatorSettingsSchema } from "@/lib/admin-onboarding/schema";
 import { isSarahMemoryPublished } from "@/lib/admin-onboarding/sarah-memory";
+import { readSarahAgentState } from "@/lib/admin-onboarding/sarah-agent";
 import { hasAcceptedTeamMembership } from "@/lib/admin-onboarding/team-membership";
 import { deliverySettingsFromSarahRules } from "@/lib/foodservice/delivery-policy";
 import { OnboardingWizard } from "./_client";
@@ -76,6 +77,7 @@ export default async function TenantOnboardingPage({ params }: PageProps) {
     })),
   }));
   const publishedAgents = agentsRes.data ?? [];
+  const sarahAgent = await readSarahAgentState(admin, id);
   const activeProducts = products.filter((product) => product.is_available).length;
   const memoryReady = !memoryVersionRes.error && isSarahMemoryPublished(
     sarah, publishedVersionId, setup.memory_version_id, memoryVersionRes.data?.content,
@@ -108,7 +110,7 @@ export default async function TenantOnboardingPage({ params }: PageProps) {
 
   return <OnboardingWizard
     organization={{ id: org.id, slug: org.slug, name: org.display_name, legalName: org.legal_name ?? "" }}
-    initial={{ company, operation: operationForWizard, sarah, operator, completedSteps, currentStep, status: typeof setup.status === "string" ? setup.status : null, inviteStatus }}
+    initial={{ company, operation: operationForWizard, sarah, operator, completedSteps, currentStep, status: typeof setup.status === "string" ? setup.status : null, inviteStatus, sarahAgent }}
     catalog={{ categories, products }}
     checklist={checklist}
     canActivate={canActivate}

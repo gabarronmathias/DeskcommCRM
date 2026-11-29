@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { env } from "@/lib/env";
 import { requirePlatformAdmin } from "@/lib/auth/requirePlatformAdmin";
@@ -17,6 +18,7 @@ import { listSelectableChannels } from "@/lib/channels/selectable";
 import { buildOnboardingChecklist, missingOnboardingRequirements } from "@/lib/admin-onboarding/checklist";
 import { buildSarahMemoryContent, isSarahMemoryPublished } from "@/lib/admin-onboarding/sarah-memory";
 import { deliverySettingsFromSarahRules, synchronizeDeliveryPolicy } from "@/lib/foodservice/delivery-policy";
+import { provisionSarahDraft, publishSarahDraft } from "@/lib/admin-onboarding/sarah-agent";
 import {
   companyProfileSchema,
   operationSchema,
@@ -142,6 +144,51 @@ export async function publishSarahMemory(organizationId: string, input: unknown)
   await audit({ action: "platform_admin.onboarding_sarah_saved", actorUserId: user.id,
     actingAsPlatformAdmin: true, bypassedRls: true, organizationId, metadata: { memory_version: memory.versionNumber } });
   return { ok: true as const, versionNumber: memory.versionNumber, unchanged: memory.unchanged ?? false };
+}
+
+export async function provisionSarahAgent(organizationId: string, input: unknown) {
+  const { user } = await requirePlatformAdmin();
+  const validId = z.string().uuid().safeParse(organizationId);
+  if (!validId.success) return { ok: false as const, error: "Empresa inválida." };
+  const parsed = sarahSettingsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false as const, error: "Confira as orientações da Sarah." };
+
+  const admin = createAdminClient();
+  const result = await provisionSarahDraft(admin, {
+    organizationId: validId.data,
+    actorUserId: user.id,
+    sarahInput: parsed.data,
+  });
+  if (!result.ok) return result;
+
+  await saveSetup(validId.data, { step: "sarah", sarah: parsed.data }, { sarah: parsed.data });
+  await audit({ action: "platform_admin.onboarding_sarah_agent_provisioned", actorUserId: user.id,
+    actingAsPlatformAdmin: true, bypassedRls: true, organizationId: validId.data,
+    resourceType: "ai_agent", resourceId: result.state.agentId,
+    metadata: { status: result.state.status, version_number: result.state.versionNumber } });
+  revalidatePath(`/admin/tenants/${validId.data}/onboarding`);
+  return { ok: true as const, status: result.state.status, versionNumber: result.state.versionNumber };
+}
+
+export async function publishSarahAgent(organizationId: string) {
+  const { user } = await requirePlatformAdmin();
+  const validId = z.string().uuid().safeParse(organizationId);
+  if (!validId.success) return { ok: false as const, error: "Empresa inválida." };
+
+  const admin = createAdminClient();
+  const result = await publishSarahDraft(admin, { organizationId: validId.data });
+  if (!result.ok) return result;
+  await audit({ action: "platform_admin.onboarding_sarah_agent_published", actorUserId: user.id,
+    actingAsPlatformAdmin: true, bypassedRls: true, organizationId: validId.data,
+    resourceType: "ai_agent", resourceId: result.state.agentId,
+    metadata: { status: result.state.status, version_number: result.state.versionNumber } });
+  void admin.from("event_log").insert({
+    organization_id: validId.data,
+    event_type: "ai_agent.published",
+    payload: { agent_id: result.state.agentId, version_id: result.state.versionId, source: "platform_foodservice_onboarding" },
+  });
+  revalidatePath(`/admin/tenants/${validId.data}/onboarding`);
+  return { ok: true as const, status: result.state.status, versionNumber: result.state.versionNumber };
 }
 
 export async function saveOperatorSettings(organizationId: string, input: unknown, nextStep?: unknown) {

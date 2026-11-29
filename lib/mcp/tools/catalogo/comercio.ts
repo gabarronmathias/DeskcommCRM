@@ -28,6 +28,15 @@ export const TOOLS_COMERCIO = declararTools([
     pacotes: ["vender", "atender"],
   },
   {
+    name: "crm_search_food_products",
+    category: "read",
+    rotulo: "Procurar produto do cardápio",
+    explicacao: "Busca itens do cardápio Foodservice da própria empresa e devolve preço, disponibilidade e adicionais para responder com os dados cadastrados.",
+    oQueToca: "Cardápio Foodservice",
+    risco: "seguro",
+    pacotes: ["vender", "atender"],
+  },
+  {
     name: "crm_list_privacy_requests",
     category: "read",
     rotulo: "Ver pedidos de privacidade",
