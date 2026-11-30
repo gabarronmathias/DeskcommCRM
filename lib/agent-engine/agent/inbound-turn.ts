@@ -827,6 +827,10 @@ export async function runAgentTurn(
   const contextKnobs = { historyLimit: deps.knobs.historyLimit, maxTokens: deps.knobs.maxContextTokens };
   // Contexto do RUN em toda linha de log do turno (F2-16): job_id É o run id.
   const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
+  runLog.info("sarah latency: worker started", {
+    correlation_id: job.id, conversation_id: input.conversationId,
+    queue_wait_ms: Math.max(0, Date.now() - new Date(job.created_at).getTime()),
+  });
 
   // AS DUAS CAMADAS QUE CUSTAM DINHEIRO, resolvidas UMA vez por turno.
   //
@@ -906,6 +910,11 @@ export async function runAgentTurn(
     { log: runLog },
   );
   const agentConfig = routed.config;
+  runLog.info("sarah latency: router and agent resolved", {
+    correlation_id: job.id, conversation_id: input.conversationId,
+    router_id: routed.routerId, agent_id: agentConfig?.agentId ?? null,
+    agent_version_id: agentConfig?.versionId ?? null, model: agentConfig?.model ?? null,
+  });
   if (agentConfig !== null) {
     runLog.info('config do agente publicada em uso', {
       agent_id: agentConfig.agentId,
@@ -2285,6 +2294,8 @@ export async function runAgentTurn(
     deps.llmCfg,
     {
       tenantId,
+      conversationId: input.conversationId,
+      ...(agentConfig !== null ? { agentVersionId: agentConfig.versionId } : {}),
       leadId,
       jobId: job.id,
       purpose: 'agent_turn',
@@ -2341,6 +2352,8 @@ export async function runAgentTurn(
     deps.llmCfg,
     {
       tenantId,
+      conversationId: input.conversationId,
+      ...(agentConfig !== null ? { agentVersionId: agentConfig.versionId } : {}),
       leadId,
       jobId: job.id,
       purpose: 'checkpoint',

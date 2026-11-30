@@ -55,7 +55,9 @@ export function buildStablePrefix(input: {
   system?: string | undefined;
   tools?: ToolSet | undefined;
   cacheTtl: CacheTtl;
+  provider?: string;
 }): StablePrefix {
+  const provider = input.provider ?? "anthropic";
   let tools: ToolSet | undefined;
   if (input.tools !== undefined && Object.keys(input.tools).length > 0) {
     const names = Object.keys(input.tools).sort();
@@ -65,10 +67,12 @@ export function buildStablePrefix(input: {
     }
     const last = names[names.length - 1]!;
     const lastTool = tools[last]!;
-    tools[last] = {
-      ...lastTool,
-      providerOptions: withAnthropicCache(lastTool.providerOptions, input.cacheTtl),
-    };
+    if (provider !== "openai") {
+      tools[last] = {
+        ...lastTool,
+        providerOptions: withAnthropicCache(lastTool.providerOptions, input.cacheTtl),
+      };
+    }
   }
   return {
     system:
@@ -77,7 +81,10 @@ export function buildStablePrefix(input: {
         : {
             role: 'system',
             content: input.system,
-            providerOptions: withAnthropicCache(undefined, input.cacheTtl),
+            providerOptions:
+              provider === "openai"
+                ? { openai: { promptCacheBreakpoint: { mode: "explicit" } } }
+                : withAnthropicCache(undefined, input.cacheTtl),
           },
     tools,
   };
