@@ -141,7 +141,10 @@ export async function provisionSarahDraft(
     .select("id,provider").eq("organization_id", input.organizationId).in("provider", providerIds)
     .eq("is_active", true).not("validated_at", "is", null).order("created_at", { ascending: false });
   if (credentialError) return { ok: false, error: "Não foi possível validar a credencial de IA da empresa." };
-  const credentialsByProvider = Object.fromEntries((credential ?? []).map((item) => [item.provider, item.id]));
+  const credentialsByProvider: Record<string, string> = {};
+  for (const item of credential ?? []) {
+    if (!credentialsByProvider[item.provider]) credentialsByProvider[item.provider] = item.id;
+  }
 
   const { data: models, error: modelsError } = await admin.from("ai_models")
     .select("provider,model_id,is_default_for_provider,supports_tools,input_price_per_million_cents,output_price_per_million_cents")
@@ -251,7 +254,7 @@ export async function publishSarahDraft(
   }
 
   const { data: version, error: versionError } = await admin.from("ai_agent_versions")
-    .select("id,channel_session_id,tool_ids")
+    .select("id,provider,credential_id,channel_session_id,tool_ids")
     .eq("organization_id", input.organizationId).eq("agent_id", state.agentId).eq("id", state.versionId)
     .eq("status", "draft").maybeSingle();
   if (versionError || !version) return { ok: false, error: "Não foi possível validar o rascunho da Sarah." };
@@ -271,8 +274,13 @@ export async function publishSarahDraft(
     return { ok: false, error: "O rascunho não contém as capacidades Foodservice e handoff exigidas." };
   }
 
+  const useInstallationKey = version.credential_id === null;
+  if (useInstallationKey && !chaveDePlataforma(version.provider)) {
+    return { ok: false, error: `Não há uma credencial validada nem uma chave de instalação para ${version.provider}.` };
+  }
+
   const result = await publishAgentVersion(admin, {
-    orgId: input.organizationId, agentId: state.agentId, versionId: state.versionId,
+    orgId: input.organizationId, agentId: state.agentId, versionId: state.versionId, useInstallationKey,
   });
   if (!result.ok) return { ok: false, error: "O fluxo normal de publicação recusou a versão da Sarah." };
   return { ok: true, state: await readSarahAgentState(admin, input.organizationId) };

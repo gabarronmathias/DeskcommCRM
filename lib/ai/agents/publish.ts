@@ -33,10 +33,16 @@ interface PublishRow {
 
 export async function publishAgentVersion(
   admin: SupabaseClient,
-  params: { orgId: string; agentId: string; versionId: string },
+  params: { orgId: string; agentId: string; versionId: string; useInstallationKey?: boolean },
 ): Promise<PublishResult> {
-  const { data, error } = await admin
-    .rpc("fn_publish_ai_agent_version", {
+  const rpcName = params.useInstallationKey
+    ? "fn_publish_ai_agent_version_installation_key"
+    : "fn_publish_ai_agent_version";
+  const invokeRpc = admin.rpc as unknown as (
+    name: string,
+    args: { p_org_id: string; p_agent_id: string; p_version_id: string },
+  ) => Promise<{ data: unknown; error: { message?: string } | null }>;
+  const { data, error } = await invokeRpc(rpcName, {
       p_org_id: params.orgId,
       p_agent_id: params.agentId,
       p_version_id: params.versionId,
@@ -63,3 +69,4 @@ export async function publishAgentVersion(
     published_at: row.published_at,
   };
 }
+
