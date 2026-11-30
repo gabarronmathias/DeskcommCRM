@@ -104,6 +104,7 @@ function failClosed(deps: AthosBridgeHandlerDeps, error: unknown): AthosBridgeRe
     cartItems: [],
     state: 'no_change',
     errorCode: code,
+    fulfillment: null,
   };
   return {
     reason: 'athos_bridge_failed_closed',
@@ -111,3 +112,4 @@ function failClosed(deps: AthosBridgeHandlerDeps, error: unknown): AthosBridgeRe
     outcome,
   };
 }
+

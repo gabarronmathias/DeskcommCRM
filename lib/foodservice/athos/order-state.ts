@@ -31,6 +31,7 @@
  */
 
 export type AthosOrderState =
+  | 'collecting_checkout'
   | 'awaiting_confirmation'
   | 'submitting_to_athos'
   | 'persisting_internal'
@@ -40,7 +41,8 @@ export type AthosOrderState =
   | 'reconciliation_required';
 
 const ATHOS_ORDER_TRANSITIONS: Readonly<Record<AthosOrderState, ReadonlyArray<AthosOrderState>>> = {
-  awaiting_confirmation: ['submitting_to_athos', 'persisting_internal'],
+  collecting_checkout: ['collecting_checkout', 'awaiting_confirmation'],
+  awaiting_confirmation: ['collecting_checkout', 'submitting_to_athos', 'persisting_internal'],
   submitting_to_athos: ['athos_created', 'crm_recorded', 'reconciliation_required'],
   persisting_internal: ['crm_recorded', 'reconciliation_required'],
   athos_created: ['crm_recorded', 'reconciliation_required'],
@@ -61,6 +63,12 @@ export interface AthosOrderSnapshot {
   updatedAt: string;
   attempts: number;
   lastError: string | null;
+  fulfillment: 'delivery' | 'pickup' | null;
+  deliveryAddress: string | null;
+  deliveryCity: string | null;
+  deliveryNeighborhood: string | null;
+  deliveryFeeCents: number | null;
+  paymentMethod: string | null;
 }
 
 export interface AthosCartItem {
@@ -82,6 +90,12 @@ export function emptyAthosOrderSnapshot(): AthosOrderSnapshot {
     updatedAt: new Date(0).toISOString(),
     attempts: 0,
     lastError: null,
+    fulfillment: null,
+    deliveryAddress: null,
+    deliveryCity: null,
+    deliveryNeighborhood: null,
+    deliveryFeeCents: null,
+    paymentMethod: null,
   };
 }
 
@@ -115,3 +129,4 @@ function createAthosTransitionError(from: AthosOrderState, to: AthosOrderState):
   err.to = to;
   return err;
 }
+

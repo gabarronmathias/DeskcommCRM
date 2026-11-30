@@ -21,9 +21,9 @@ import type { OrderMirrorClient, OrderMirrorResult } from './order-mirror';
 import { fetchAthosCatalog, type AthosCatalog } from './athos-catalog';
 
 /**
- * Resolve o slug no banco para a organizacao do turno. A configuracao e
- * deliberadamente tenant-agnostic: somente food commerce habilitado liga o
- * bridge, e desabilitar a linha passa a valer no turno seguinte.
+ * Resolve o slug pelo id confiável da organização no job. O atendimento do
+ * agente usa o catálogo interno mesmo quando a vitrine pública de food commerce
+ * não está habilitada para aquele tenant.
  */
 export async function resolveEnabledAthosTenantSlug(
   pool: pg.Pool,
@@ -32,15 +32,43 @@ export async function resolveEnabledAthosTenantSlug(
   const result = await pool.query<{ tenant_slug: string }>(
     `select o.slug::text as tenant_slug
        from organizations o
-       join food_commerce_settings f on f.organization_id = o.id
       where o.id = $1
-        and f.is_enabled = true
+        and o.status = 'active'
         and nullif(trim(o.slug::text), '') is not null
       limit 1`,
     [organizationId],
   );
   const slug = result.rows[0]?.tenant_slug?.trim();
   return slug === undefined || slug === '' ? null : slug;
+}
+
+export interface FoodserviceOperationSettings {
+  service_areas: string[];
+  delivery_enabled: boolean;
+  pickup_enabled: boolean;
+  delivery_policy?: {
+    timezone: 'America/Sao_Paulo';
+    threshold_cents: number;
+    up_to_threshold_fee_cents: number;
+    weekday_before_cutoff_fee_cents: number;
+    weekday_from_cutoff_fee_cents: number;
+    weekend_fee_cents: number;
+    cutoff_local_time: string;
+    blocked_neighborhoods: string[];
+  };
+  payment_methods: string[];
+}
+
+export async function loadFoodserviceOperationSettings(
+  pool: pg.Pool,
+  organizationId: string,
+): Promise<FoodserviceOperationSettings | null> {
+  const result = await pool.query<{ operation: FoodserviceOperationSettings | null }>(
+    `select settings->'foodservice'->'operation' as operation
+       from organizations where id = $1 and status = 'active' limit 1`,
+    [organizationId],
+  );
+  return result.rows[0]?.operation ?? null;
 }
 
 export async function readContactSourceMetadata(
@@ -239,7 +267,7 @@ export async function loadAthosSnapshotFromMetadata(deps: {
   if (value === null || value === undefined || typeof value !== 'object') {
     return emptyAthosOrderSnapshot();
   }
-  return value as AthosOrderSnapshot;
+  return { ...emptyAthosOrderSnapshot(), ...(value as Partial<AthosOrderSnapshot>) };
 }
 
 export async function persistAthosSnapshot(
@@ -320,6 +348,10 @@ export interface InternalCrmOrderInput {
   partySize: number | null;
   cartItems: ReadonlyArray<AthosCartItem>;
   totalCents: number;
+  fulfillment: 'delivery' | 'pickup' | null;
+  deliveryAddress: string | null;
+  deliveryFeeCents: number;
+  paymentMethod: string | null;
 }
 
 export interface InternalCrmOrderResult {
@@ -409,12 +441,13 @@ function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<string,
     created_by: 'sarah',
     conversation_id: input.conversationId,
     party_size: input.partySize,
-    subtotal_cents: input.totalCents,
+    subtotal_cents: Math.max(0, input.totalCents - input.deliveryFeeCents),
     total_cents: input.totalCents,
     notes: null,
-    fulfillment: null,
-    address_notes: null,
-    payment_method: null,
+    fulfillment: input.fulfillment,
+    address_notes: input.deliveryAddress,
+    payment_method: input.paymentMethod,
+    delivery_fee_cents: input.deliveryFeeCents,
     integration_status: 'not_applicable',
     items: input.cartItems.map((item) => ({
       product_id: item.externalProductId,
@@ -520,3 +553,4 @@ export function buildAthosOrderWriteResult(
     athosCreatedAt: new Date().toISOString(),
   };
 }
+

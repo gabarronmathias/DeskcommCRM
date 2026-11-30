@@ -23,6 +23,7 @@ import {
   handleFoodserviceOrderTurn,
   persistPartySizeFromFastPath,
   runAthosRecovery,
+  type RuntimeWiringDeps,
 } from '../../lib/foodservice/athos/runtime-wiring';
 import {
   ATHOS_ORDER_WRITE_UNAVAILABLE,
@@ -31,13 +32,17 @@ import {
   type AthosOrderAdapter,
 } from '../../lib/foodservice/athos/order-adapter';
 import { clearAthosCatalogCache } from '../../lib/foodservice/athos/athos-catalog';
+import { fetchAthosCatalog } from '../../lib/foodservice/athos/athos-catalog';
 import type pg from 'pg';
 
-// Mock do admin client Supabase (boundary RPC fn_food_public_catalog).
-// Sem DB real no worktree — stubamos o catalogo real usado pelo runtime.
+const adminCatalogMock = vi.hoisted(() => ({ storefrontMissing: false }));
+
+// Mock do admin client Supabase (RPC pública do catálogo).
 vi.mock('../../lib/supabase/admin', () => ({
   createAdminClient: () => ({
-    rpc: vi.fn(async () => ({
+    rpc: vi.fn(async () => adminCatalogMock.storefrontMissing
+      ? { data: null, error: { message: 'food_tenant_not_found' } }
+      : ({
       data: {
         tenant: {
           slug: 'tortasdocalmon',
@@ -58,11 +63,50 @@ vi.mock('../../lib/supabase/admin', () => ({
             price_cents: 12000,
             modifier_groups: [],
           },
+          {
+            id: 'prod-tropical-grande',
+            category_id: 'cat-bolos',
+            name: 'Pizza Tropical (Grande)',
+            slug: 'pizza-tropical-grande',
+            description: null,
+            emoji: null,
+            price_cents: 11490,
+            modifier_groups: [],
+          },
         ],
         recommendation_rules: [],
       },
       error: null,
     })),
+    from: (table: string) => ({
+      select: () => {
+        const filters: Record<string, unknown> = {};
+        const rowsByTable: Record<string, Array<Record<string, unknown>>> = {
+          organizations: [{ id: baseDeps.organizationId, slug: 'chopperia-do-gordo', display_name: 'Chopperia do Gordo' }],
+          food_categories: [{ id: 'cat-pizzas', name: 'Pizzas', slug: 'pizzas', description: null, organization_id: baseDeps.organizationId, is_active: true }],
+          food_products: [{
+            id: 'prod-tropical-grande', category_id: 'cat-pizzas', name: 'Pizza Tropical (Grande)',
+            slug: 'pizza-tropical-grande', description: null, emoji: null, price_cents: 11490,
+            organization_id: baseDeps.organizationId, is_available: true,
+          }],
+          food_modifier_groups: [],
+          food_modifiers: [],
+        };
+        const query = {
+          eq: (column: string, value: unknown) => { filters[column] = value; return query; },
+          in: (column: string, values: readonly unknown[]) => { filters[column] = values; return query; },
+          then: (resolve: (value: { data: unknown; error: null }) => unknown) => {
+            const rows = (rowsByTable[table] ?? []).filter((row) =>
+              Object.entries(filters).every(([column, value]) =>
+                Array.isArray(value) ? value.includes(row[column]) : row[column] === value,
+              ),
+            );
+            return Promise.resolve({ data: rows, error: null as null }).then(resolve);
+          },
+        };
+        return query;
+      },
+    }),
   }),
 }));
 
@@ -76,7 +120,7 @@ class MockTable {
   lastSql = '';
   failOnNext = false;
 
-  query<T = Row>(sql: string, params: unknown[] = []): { rows: T[]; rowCount: number } {
+  query<T = Row>(sql: string, _params: unknown[] = []): { rows: T[]; rowCount: number } {
     this.queryCount++;
     this.lastSql = sql;
     if (this.failOnNext) {
@@ -121,10 +165,9 @@ function makeMockPool(options: MockPoolOptions = {}): pg.Pool {
       if (trimmed.includes("settings->>'order_provider'")) {
         return { rows: [{ order_provider: options.orderProvider ?? null }], rowCount: 1 };
       }
-      if (trimmed.includes('from organizations o') && trimmed.includes('food_commerce_settings')) {
-        return options.enabledTenantSlug === undefined
-          ? { rows: [], rowCount: 0 }
-          : { rows: [{ tenant_slug: options.enabledTenantSlug }], rowCount: 1 };
+      if (trimmed.includes('from organizations o') && trimmed.includes("o.status = 'active'")) {
+        const slug = options.enabledTenantSlug ?? (params[0] === baseDeps.organizationId ? baseDeps.tenantSlug : null);
+        return slug === null ? { rows: [], rowCount: 0 } : { rows: [{ tenant_slug: slug }], rowCount: 1 };
       }
       // contacts
       if (trimmed.startsWith('select source_metadata')) {
@@ -415,15 +458,35 @@ const baseDeps = {
   tenantSlug: 'tortasdocalmon',
 };
 
+async function completePickupCheckout(deps: RuntimeWiringDeps): Promise<void> {
+  await handleFoodserviceOrderTurn(deps, 'retirada');
+  await handleFoodserviceOrderTurn(deps, 'pix');
+}
+
 // ---- tests ----
 
 describe('athos-bridge-handler-integration (briefing recovery)', () => {
   beforeEach(() => {
     clearAthosAdapter();
     clearAthosCatalogCache();
+    adminCatalogMock.storefrontMissing = false;
   });
 
-  it('worker/runtime resolver: tenant desabilitado -> null (full pipeline)', async () => {
+  it('catalog fallback: lê produtos pelo organization_id sem configuração de storefront', async () => {
+    adminCatalogMock.storefrontMissing = true;
+    const catalog = await fetchAthosCatalog(
+      {} as pg.Pool,
+      baseDeps.organizationId,
+      'chopperia-do-gordo',
+    );
+    expect(catalog.products).toEqual([expect.objectContaining({
+      id: 'prod-tropical-grande',
+      name: 'Pizza Tropical (Grande)',
+      priceCents: 11490,
+    })]);
+  });
+
+  it('worker/runtime resolver: organização desconhecida -> null (full pipeline)', async () => {
     const pool = makeMockPool();
     const log = makeLog();
     const out = await tryHandleAthosOrderBridge({
@@ -437,7 +500,7 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
     expect(out).toBeNull();
   });
 
-  it('worker/runtime resolver: org habilitada resolve slug e trata cart + confirmation sem injecao manual', async () => {
+  it('worker/runtime resolver: organização ativa resolve slug sem depender da vitrine pública', async () => {
     const pool = makeMockPool({ enabledTenantSlug: 'tenant-runtime', orderProvider: 'athos' });
     const log = makeLog();
     const adapter = makeFakeAdapter('athos-runtime-001');
@@ -452,7 +515,14 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       log,
     });
     expect(cart?.outcome.handled).toBe(true);
-    expect(cart?.outcome.state).toBe('awaiting_confirmation');
+    expect(cart?.outcome.state).toBe('collecting_checkout');
+    await completePickupCheckout({
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: baseDeps.tenantSlug,
+    });
 
     const confirmation = await tryHandleAthosOrderBridge({
       pool,
@@ -470,14 +540,13 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       vi.mocked(pool.query).mock.calls.some(
         ([sql]) =>
           String(sql).includes('from organizations o') &&
-          String(sql).includes('food_commerce_settings'),
+          !String(sql).includes('food_commerce_settings'),
       ),
     ).toBe(true);
   });
 
   it('cart_selection: "quero 1 Bolo de Chocolate" -> handled=true, cart persistido', async () => {
     const pool = makeMockPool();
-    const log = makeLog();
     const adapter = makeFakeAdapter(null);
     setAthosAdapter(adapter);
 
@@ -495,13 +564,59 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
     expect(out.handled).toBe(true);
     expect(out.cartItems.length).toBe(1);
     expect(out.cartItems[0]?.productName).toBe('Bolo de Chocolate');
-    expect(out.state).toBe('awaiting_confirmation');
+    expect(out.state).toBe('collecting_checkout');
+    expect(out.responseText).toContain('entrega ou retirar');
     expect(adapter.calls).toBe(0);
+  });
+
+  it('Chopperia: "Quero uma Tropical Grande para entrega" cria carrinho e pede endereço sem criar pedido', async () => {
+    const pool = makeMockPool();
+    const out = await handleFoodserviceOrderTurn(
+      {
+        pool,
+        organizationId: baseDeps.organizationId,
+        contactId: baseDeps.contactId,
+        conversationId: baseDeps.conversationId,
+        tenantSlug: 'chopperia-do-gordo',
+      },
+      'Quero uma Tropical Grande para entrega.',
+    );
+
+    expect(out.handled).toBe(true);
+    expect(out.cartItems).toEqual([expect.objectContaining({
+      externalProductId: 'prod-tropical-grande',
+      productName: 'Pizza Tropical (Grande)',
+      quantity: 1,
+      unitPriceCents: 11490,
+    })]);
+    expect(out.fulfillment).toBe('delivery');
+    expect(out.state).toBe('collecting_checkout');
+    expect(out.responseText).toContain('endereço completo para entrega');
+    expect(out.responseText).toContain('bairro e cidade');
+    expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into orders/i), expect.anything());
+    expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into food_order_items/i), expect.anything());
+  });
+
+  it('confirmation guard: confirmação antes do checkout completo não cria pedido', async () => {
+    const pool = makeMockPool();
+    const deps = {
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: 'chopperia-do-gordo',
+    };
+    await handleFoodserviceOrderTurn(deps, 'Quero uma Tropical Grande para entrega.');
+    const earlyConfirmation = await handleFoodserviceOrderTurn(deps, 'confirmo');
+
+    expect(earlyConfirmation.state).toBe('collecting_checkout');
+    expect(earlyConfirmation.responseText).toContain('endereço completo para entrega');
+    expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into orders/i), expect.anything());
+    expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into food_order_items/i), expect.anything());
   });
 
   it('cart_selection: produto inexistente -> handled=false (nada casa, segue LLM)', async () => {
     const pool = makeMockPool();
-    const log = makeLog();
     const out = await handleFoodserviceOrderTurn(
       {
         pool,
@@ -549,6 +664,14 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       'quero 1 Bolo de Chocolate',
     );
 
+    await completePickupCheckout({
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: baseDeps.tenantSlug,
+    });
+
     // 2. Confirma
     const out = await handleFoodserviceOrderTurn(
       {
@@ -587,6 +710,14 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       'quero 1 Bolo de Chocolate',
     );
 
+    await completePickupCheckout({
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: baseDeps.tenantSlug,
+    });
+
     // 5x confirmacao
     for (let i = 0; i < 5; i++) {
       const out = await handleFoodserviceOrderTurn(
@@ -604,8 +735,9 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
         expect(out.state).toBe('completed');
         expect(out.responseText).toContain('athos-replay-001');
       } else {
-        // 2o..5o replay: snapshot ja crm_recorded/completed -> nao casa
-        expect(out.handled).toBe(false);
+        // Replays after completion only acknowledge the existing order.
+        expect(out.handled).toBe(true);
+        expect(out.responseText).toContain('já foi registrado');
       }
     }
     expect(adapter.calls).toBe(1);
@@ -627,6 +759,14 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       },
       'quero 1 Bolo de Chocolate',
     );
+
+    await completePickupCheckout({
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: baseDeps.tenantSlug,
+    });
 
     // Confirma — sucesso
     const first = await handleFoodserviceOrderTurn(
@@ -700,6 +840,13 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       },
       'quero 1 Bolo de Chocolate',
     );
+    await completePickupCheckout({
+      pool,
+      organizationId: baseDeps.organizationId,
+      contactId: baseDeps.contactId,
+      conversationId: baseDeps.conversationId,
+      tenantSlug: baseDeps.tenantSlug,
+    });
     // confirma
     const out = await handleFoodserviceOrderTurn(
       {
@@ -730,7 +877,9 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
     const first = await handleFoodserviceOrderTurn(deps, 'quero 1 Bolo de Chocolate');
     const second = await handleFoodserviceOrderTurn(deps, 'mais 1 Bolo de Chocolate');
     expect(second.cartItems[0]?.quantity).toBe(2);
-    expect(first.state).toBe('awaiting_confirmation');
+    expect(first.state).toBe('collecting_checkout');
+
+    await completePickupCheckout(deps);
 
     const confirmed = await handleFoodserviceOrderTurn(deps, 'pode confirmar');
     expect(confirmed.handled).toBe(true);
@@ -784,6 +933,7 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       tenantSlug: 'tortasdocalmon',
     };
     await handleFoodserviceOrderTurn(deps, 'quero 1 Bolo de Chocolate');
+    await completePickupCheckout(deps);
     const confirmed = await handleFoodserviceOrderTurn(deps, 'confirmo');
     expect(confirmed.errorCode).toBeNull();
     const tables = (pool as unknown as { __tables: { orders: MockTable; foodOrderItems: MockTable } }).__tables;
@@ -808,8 +958,10 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       tenantSlug: baseDeps.tenantSlug,
     };
     await handleFoodserviceOrderTurn(deps, 'quero 1 Bolo de Chocolate');
+    await completePickupCheckout(deps);
     const confirmed = await handleFoodserviceOrderTurn(deps, 'confirmo');
     expect(confirmed.responseText).toContain('legacy-athos-1');
     expect(adapter.calls).toBe(1);
   });
 });
+

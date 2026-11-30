@@ -36,6 +36,10 @@ export interface AthosOrderWriteInput {
   idempotencyKey: string;
   confirmationToken: string;
   totalCents: number;
+  fulfillment?: 'delivery' | 'pickup' | null;
+  deliveryAddress?: string | null;
+  deliveryFeeCents?: number;
+  paymentMethod?: string | null;
 }
 
 export interface AthosOrderWriteResult {
@@ -100,3 +104,4 @@ export async function createAthosOrder(input: AthosOrderWriteInput): Promise<Ath
   }
   return adapter.createAthosOrder(input);
 }
+

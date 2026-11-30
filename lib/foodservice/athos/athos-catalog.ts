@@ -73,6 +73,15 @@ export async function fetchAthosCatalog(
     p_tenant_slug: tenantSlug,
   });
   if (error !== null || data === null) {
+    // The public storefront RPC intentionally hides tenants without an
+    // enabled food_commerce_settings row. Sarah still needs the tenant's
+    // first-party catalog for conversational checkout, so resolve those
+    // products by the trusted organization id from the agent job instead.
+    if (error?.message.includes('food_tenant_not_found')) {
+      const catalog = await fetchAgentCatalogByOrganization(supabase, organizationId, tenantSlug);
+      catalogCache.set(cacheKey, { value: catalog, expiresAt: Date.now() + CACHE_TTL_MS });
+      return catalog;
+    }
     throw new Error(
       `athos_catalog_fetch_failed: ${error?.message ?? 'no data'}`,
     );
@@ -120,6 +129,108 @@ interface SupabaseRpcLike {
     data: unknown;
     error: { message: string } | null;
   }>;
+  from(table: string): {
+    select(columns: string): SupabaseQueryLike;
+  };
+}
+
+interface SupabaseQueryLike extends PromiseLike<{
+  data: unknown;
+  error: { message: string } | null;
+}> {
+  eq(column: string, value: unknown): SupabaseQueryLike;
+  in(column: string, values: readonly unknown[]): SupabaseQueryLike;
+}
+
+async function fetchAgentCatalogByOrganization(
+  supabase: SupabaseRpcLike,
+  organizationId: string,
+  tenantSlug: string,
+): Promise<AthosCatalog> {
+  const [organizationRows, categories, products] = await Promise.all([
+    unwrapRows(supabase.from('organizations').select('slug,display_name')
+      .eq('id', organizationId), 'food_agent_organization_lookup_failed'),
+    unwrapRows(supabase.from('food_categories').select('id,name,slug,description,organization_id,sort_order')
+      .eq('organization_id', organizationId).eq('is_active', true), 'food_agent_categories_lookup_failed'),
+    unwrapRows(supabase.from('food_products').select('id,category_id,name,slug,description,emoji,price_cents,organization_id,sort_order')
+      .eq('organization_id', organizationId).eq('is_available', true), 'food_agent_products_lookup_failed'),
+  ]);
+  const organization = organizationRows[0];
+  if (!organization) throw new Error('food_agent_organization_not_found');
+  const productIds = products.map((product) => stringValue(product.id));
+  const groups = productIds.length === 0
+    ? []
+    : await unwrapRows(supabase.from('food_modifier_groups')
+      .select('id,product_id,name,min_select,max_select,is_required,organization_id,sort_order')
+      .eq('organization_id', organizationId).eq('is_active', true).in('product_id', productIds),
+    'food_agent_modifier_groups_lookup_failed');
+  const groupIds = groups.map((group) => stringValue(group.id));
+  const modifiers = groupIds.length === 0
+    ? []
+    : await unwrapRows(supabase.from('food_modifiers')
+      .select('id,group_id,name,price_delta_cents,organization_id,sort_order')
+      .eq('organization_id', organizationId).eq('is_available', true).in('group_id', groupIds),
+    'food_agent_modifiers_lookup_failed');
+
+  return {
+    tenantSlug: stringValue(organization.slug) || tenantSlug,
+    tenantDisplayName: stringValue(organization.display_name) || tenantSlug,
+    tenantCurrency: 'BRL',
+    freeShippingThresholdCents: null,
+    whatsappNumber: null,
+    categories: categories.map((category) => ({
+      id: stringValue(category.id),
+      name: stringValue(category.name),
+      slug: stringValue(category.slug),
+      description: nullableString(category.description),
+    })),
+    products: products.map((product) => ({
+      id: stringValue(product.id),
+      categoryId: stringValue(product.category_id),
+      name: stringValue(product.name),
+      slug: stringValue(product.slug),
+      description: nullableString(product.description),
+      emoji: nullableString(product.emoji),
+      priceCents: numberValue(product.price_cents),
+      modifierGroups: groups.filter((group) => group.product_id === product.id).map((group) => ({
+        id: stringValue(group.id),
+        name: stringValue(group.name),
+        minSelect: numberValue(group.min_select),
+        maxSelect: numberValue(group.max_select),
+        isRequired: group.is_required === true,
+        modifiers: modifiers.filter((modifier) => modifier.group_id === group.id).map((modifier) => ({
+          id: stringValue(modifier.id),
+          name: stringValue(modifier.name),
+          priceDeltaCents: numberValue(modifier.price_delta_cents),
+        })),
+      })),
+    })),
+  };
+}
+
+async function unwrapRows(
+  result: PromiseLike<{ data: unknown; error: { message: string } | null }> | {
+    data: unknown;
+    error: { message: string } | null;
+  },
+  errorCode: string,
+): Promise<Array<Record<string, unknown>>> {
+  const { data, error } = await result;
+  if (error) throw new Error(`${errorCode}: ${error.message}`);
+  return Array.isArray(data) ? data as Array<Record<string, unknown>> : [];
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function nullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function numberValue(value: unknown): number {
+  const number = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(number) ? number : 0;
 }
 
 interface RawCatalogShape {
@@ -210,8 +321,12 @@ function matchScore(productName: string, query: string): number {
   if (productName.includes(query)) return 60;
   if (query.includes(productName) && productName.length >= 4) return 40;
   const productTokens = productName.split(' ').filter((t) => t.length >= 3);
-  for (const token of productTokens) {
-    if (query.includes(token)) return 20;
-  }
-  return 0;
+  const queryTokens = query.split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 3);
+  const productTokenSet = new Set(productTokens.map((token) => token.replace(/[()]/g, '')));
+  const overlap = queryTokens.filter((token) => productTokenSet.has(token));
+  if (overlap.length === 0) return 0;
+  // Give more weight to all requested words matching, so "Tropical Grande"
+  // chooses "Pizza Tropical (Grande)" over another product with "Tropical".
+  return 20 + overlap.length * 15 + (overlap.length === queryTokens.length ? 25 : 0);
 }
+

@@ -23,6 +23,9 @@ import type { AthosCartItem } from './order-state';
 const CART_SELECTION_RE =
   /\b(?:(?:quero|qero|preciso|seria|seriam)\s+)?(\d{1,3})\s+(?:de\s+|x\s+)?([\p{L}\p{N}\s\-']{3,80}?)(?=\s*(?:,|\.|;|e\s+\d|por\s+favor|$|pra\s+\d|brigad|$))(?=\s*(?:,|\.|;|e\s+|$|por favor|$|brigad|$))/giu;
 
+const SINGLE_CART_SELECTION_RE =
+  /\b(?:quero|qero|preciso|gostaria\s+de|vou\s+querer|me\s+ve)\s+(?:(?:um|uma)\s+)?(.+?)(?=\s+(?:para|pra)\s+(?:entrega|retirada|retirar)|[.!?;]|$)/iu;
+
 export interface CartSelectionResult {
   matched: boolean;
   items: ReadonlyArray<AthosCartItem>;
@@ -52,6 +55,15 @@ export function detectAndResolveCartSelection(
     }
     items.push(toCartItem(product, quantity));
   }
+  if (items.length === 0 && unresolved.length === 0) {
+    const singleMatch = SINGLE_CART_SELECTION_RE.exec(text.trim());
+    const name = singleMatch?.[1]?.trim().replace(/[.!?;]+$/, '').trim();
+    if (name && name.length >= 3) {
+      const product = resolveAthosCatalogProductByName(catalog, name);
+      if (product === null) unresolved.push(name);
+      else items.push(toCartItem(product, 1));
+    }
+  }
   return {
     matched: items.length > 0,
     items,
@@ -71,3 +83,4 @@ function toCartItem(
     modifiers: [],
   };
 }
+
