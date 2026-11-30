@@ -112,6 +112,7 @@ export function resolveAthosCatalogProductByName(
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const CATALOG_SOURCE_PAGE_SIZE = 500;
 
 const catalogCache = new Map<string, { value: AthosCatalog; expiresAt: number }>();
 
@@ -140,6 +141,8 @@ interface SupabaseQueryLike extends PromiseLike<{
 }> {
   eq(column: string, value: unknown): SupabaseQueryLike;
   in(column: string, values: readonly unknown[]): SupabaseQueryLike;
+  order(column: string, options: { ascending: boolean }): SupabaseQueryLike;
+  range(from: number, to: number): SupabaseQueryLike;
 }
 
 async function fetchAgentCatalogByOrganization(
@@ -148,29 +151,30 @@ async function fetchAgentCatalogByOrganization(
   tenantSlug: string,
 ): Promise<AthosCatalog> {
   const [organizationRows, categories, products] = await Promise.all([
-    unwrapRows(supabase.from('organizations').select('slug,display_name')
+    unwrapAllRows(supabase.from('organizations').select('slug,display_name')
       .eq('id', organizationId), 'food_agent_organization_lookup_failed'),
-    unwrapRows(supabase.from('food_categories').select('id,name,slug,description,organization_id,sort_order')
+    unwrapAllRows(supabase.from('food_categories').select('id,name,slug,description,organization_id,sort_order')
       .eq('organization_id', organizationId).eq('is_active', true), 'food_agent_categories_lookup_failed'),
-    unwrapRows(supabase.from('food_products').select('id,category_id,name,slug,description,emoji,price_cents,organization_id,sort_order')
+    unwrapAllRows(supabase.from('food_products').select('id,category_id,name,slug,description,emoji,price_cents,organization_id,sort_order')
       .eq('organization_id', organizationId).eq('is_available', true), 'food_agent_products_lookup_failed'),
   ]);
   const organization = organizationRows[0];
   if (!organization) throw new Error('food_agent_organization_not_found');
-  const productIds = products.map((product) => stringValue(product.id));
-  const groups = productIds.length === 0
+  const productIds = new Set(products.map((product) => stringValue(product.id)));
+  const allGroups = productIds.size === 0
     ? []
-    : await unwrapRows(supabase.from('food_modifier_groups')
+    : await unwrapAllRows(supabase.from('food_modifier_groups')
       .select('id,product_id,name,min_select,max_select,is_required,organization_id,sort_order')
-      .eq('organization_id', organizationId).eq('is_active', true).in('product_id', productIds),
+      .eq('organization_id', organizationId).eq('is_active', true),
     'food_agent_modifier_groups_lookup_failed');
-  const groupIds = groups.map((group) => stringValue(group.id));
-  const modifiers = groupIds.length === 0
+  const groups = allGroups.filter((group) => productIds.has(stringValue(group.product_id)));
+  const groupIds = new Set(groups.map((group) => stringValue(group.id)));
+  const modifiers = groupIds.size === 0
     ? []
-    : await unwrapRows(supabase.from('food_modifiers')
+    : (await unwrapAllRows(supabase.from('food_modifiers')
       .select('id,group_id,name,price_delta_cents,organization_id,sort_order')
-      .eq('organization_id', organizationId).eq('is_available', true).in('group_id', groupIds),
-    'food_agent_modifiers_lookup_failed');
+      .eq('organization_id', organizationId).eq('is_available', true),
+    'food_agent_modifiers_lookup_failed')).filter((modifier) => groupIds.has(stringValue(modifier.group_id)));
 
   return {
     tenantSlug: stringValue(organization.slug) || tenantSlug,
@@ -208,16 +212,22 @@ async function fetchAgentCatalogByOrganization(
   };
 }
 
-async function unwrapRows(
+async function unwrapAllRows(
   result: PromiseLike<{ data: unknown; error: { message: string } | null }> | {
     data: unknown;
     error: { message: string } | null;
   },
   errorCode: string,
 ): Promise<Array<Record<string, unknown>>> {
-  const { data, error } = await result;
-  if (error) throw new Error(`${errorCode}: ${error.message}`);
-  return Array.isArray(data) ? data as Array<Record<string, unknown>> : [];
+  const ordered = (result as SupabaseQueryLike).order('id', { ascending: true });
+  const rows: Array<Record<string, unknown>> = [];
+  for (let offset = 0; ; offset += CATALOG_SOURCE_PAGE_SIZE) {
+    const { data, error } = await ordered.range(offset, offset + CATALOG_SOURCE_PAGE_SIZE - 1);
+    if (error) throw new Error(`${errorCode}: ${error.message}`);
+    const page = Array.isArray(data) ? data as Array<Record<string, unknown>> : [];
+    rows.push(...page);
+    if (page.length < CATALOG_SOURCE_PAGE_SIZE) return rows;
+  }
 }
 
 function stringValue(value: unknown): string {
