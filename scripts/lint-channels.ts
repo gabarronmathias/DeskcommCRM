@@ -190,7 +190,7 @@ const KNOWN_DEBT: { reason: string; files: string[] }[] = [
       "ativa para novos arquivos e novas referências fora desta lista.",
     files: [
       "app/actions/admin/onboarding.ts",
-      "app/admin/(protected)/tenants/[id]/onboarding/page.ts",
+      "app/admin/(protected)/tenants/[id]/onboarding/page.tsx",
       "app/api/internal/debug/dispatch-queue-row/route.ts",
       "app/api/internal/debug/list-outbound-recent/route.ts",
       "app/api/internal/hermes/phone-check/route.ts",
@@ -198,7 +198,7 @@ const KNOWN_DEBT: { reason: string; files: string[] }[] = [
       "app/api/v1/admin/tenants/[id]/health/route.test.ts",
       "app/api/v1/command-center/snapshot/route.ts",
       "app/api/v1/conversations/_handler.ts",
-      "app/app/command-center/CommandCenter.ts",
+      "app/app/command-center/CommandCenter.tsx",
       "lib/admin-onboarding/sarah-agent.ts",
       "lib/prospecting/auto-start.ts",
       "lib/prospecting/dispatch.ts",
