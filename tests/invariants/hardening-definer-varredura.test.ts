@@ -86,6 +86,18 @@ const AUTHENTICATED_PERMITIDO: readonly Excecao[] = [
       "declarado pela migration 0034 e não há call site de RPC para removê-lo " +
       "com segurança sem medir o disparo de cada trigger.",
   },
+  {
+    fn: "fn_platform_promote_tenant_admin(uuid,uuid,boolean)",
+    razao:
+      "RPC autenticada chamada pela rota Platform Admin de alteração de role; " +
+      "a função valida auth.uid(), Platform Admin, tenant, membership ativa e confirmação explícita.",
+  },
+  {
+    fn: "fn_platform_invite_first_tenant_admin(uuid,uuid,boolean)",
+    razao:
+      "RPC autenticada chamada pela rota Platform Admin de primeiro Admin; " +
+      "a função valida auth.uid(), Platform Admin, ausência de Admin ativo e confirmação explícita.",
+  },
 ];
 
 interface Definer {

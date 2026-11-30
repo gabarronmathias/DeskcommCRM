@@ -22,6 +22,7 @@ export async function testModelConnection(
   cfg: LlmEdgeConfig,
   tenantId: string,
   deps: RunModelCallDeps = {},
+  target?: { provider: string; model: string; credentialId: string | null; reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | null },
 ): Promise<TestModelResult> {
   const { provider, model, latencyMs, usage } = await runModelCall(
     db,
@@ -29,9 +30,11 @@ export async function testModelConnection(
     {
       tenantId,
       purpose: 'connection_test',
+      ...(target ? { model: target.model, llmOverride: { provider: target.provider, credentialId: target.credentialId }, reasoningEffort: target.reasoningEffort } : {}),
       messages: [{ role: 'user', content: 'Responda apenas: ok' }],
     },
     deps,
   );
   return { provider, model, latencyMs, outputTokens: usage.outputTokens };
 }
+

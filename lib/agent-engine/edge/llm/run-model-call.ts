@@ -92,6 +92,7 @@ export interface RunModelCallInput {
    * não é vazia. NUNCA um id hardcoded: o valor vem de config de quem chama.
    */
   model?: string;
+  reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | null;
   /**
    * Teto do loop de tool-calls do generateText (vira stopWhen: stepCountIs). Sem
    * ele o SDK para no 1º step (default stepCountIs(1)) — tools executam mas o
@@ -315,7 +316,7 @@ export async function runModelCall(
       : callConfig.apiKey;
     deps.log?.info("sarah latency: model request started", {
       ...toolFields, provider: callConfig.provider, model: callModel, purpose,
-      reasoning_effort: callModel === "gpt-6.1-terra" ? "low" : null,
+      reasoning_effort: callModel === "gpt-6.1-terra" ? input.reasoningEffort ?? "low" : null,
     });
     const requestStartedAt = Date.now();
     let stepStartedAt = requestStartedAt;
@@ -332,7 +333,7 @@ export async function runModelCall(
       ...(callConfig.provider === "openai" ? {
         providerOptions: {
           openai: {
-            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: "low" as const, reasoningMode: "standard" as const } : {}),
+            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: (input.reasoningEffort ?? "low") as "minimal" | "low" | "medium" | "high" | "xhigh", reasoningMode: "standard" as const } : {}),
             promptCacheKey,
             promptCacheOptions: { mode: "explicit" as const, ttl: "30m" as const },
           },
@@ -500,7 +501,7 @@ export async function runModelCall(
     provider: effectiveConfig.provider,
     model: effectiveModel,
     purpose,
-    reasoning_effort: effectiveModel === "gpt-6.1-terra" ? "low" : null,
+    reasoning_effort: effectiveModel === "gpt-6.1-terra" ? input.reasoningEffort ?? "low" : null,
     prompt_cache_mode: effectiveConfig.provider === "openai" ? "explicit" : null,
     prompt_cache_ttl: effectiveConfig.provider === "openai" ? "30m" : null,
     cache_hit: usage.cacheReadTokens > 0,
@@ -666,3 +667,4 @@ async function registrarFalha(
     ],
   );
 }
+

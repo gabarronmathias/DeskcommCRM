@@ -133,3 +133,5 @@ To re-apply on a fresh Supabase project, replay the migrations in version order 
 | `20261127150842` | `0184_food_delivery_fee_policy` | Persiste política de taxa/área de entrega por tenant e recalcula frete no checkout transacional, com bloqueio de regiões e grants fechados na RPC de cálculo. |
 | `20261129120000` | `0185_publish_agent_with_installation_key` | Permite publicação server-only com chave LLM de instalação, mantendo o RPC normal exigindo BYOK validada. |
 
+| `20261130120000` | `0186_platform_admin_tenant_governance_sarah` | Promoção auditada e confirmada de membro aceito a Admin por tenant para bootstrap/recuperação; persiste reasoning_effort por versão publicada sem tocar no prompt. |
+

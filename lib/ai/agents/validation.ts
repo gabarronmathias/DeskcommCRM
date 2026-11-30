@@ -70,6 +70,8 @@ const versionShapeSchema = z
     system_prompt: z.string().trim().min(10).max(20000),
     provider: z.enum(PROVIDERS),
     model: z.string().trim().min(1).max(120),
+    multimodal_input: z.boolean().default(false),
+    reasoning_effort: z.enum(["minimal", "low", "medium", "high", "xhigh"]).nullable().default(null),
     /**
      * `null` = usar a chave que veio na INSTALAÇÃO.
      *
@@ -226,3 +228,4 @@ export const PUBLISH_ERROR_CODES: ReadonlySet<string> = new Set<PublishErrorCode
   "model_not_found",
   "tool_id_invalid",
 ]);
+

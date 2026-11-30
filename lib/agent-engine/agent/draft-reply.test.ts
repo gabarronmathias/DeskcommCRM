@@ -259,3 +259,4 @@ describe("o rascunho conhece a decisão do vendedor", () => {
     expect(system).toContain("[MODO RASCUNHO]");
   });
 });
+

@@ -39,6 +39,8 @@ export async function createAgentVersionDraft(
         system_prompt: v.system_prompt,
         provider: v.provider,
         model: v.model,
+        multimodal_input: v.multimodal_input,
+        reasoning_effort: v.reasoning_effort,
         credential_id: v.credential_id,
         tool_ids: v.tool_ids,
         trigger_config: v.trigger_config ?? undefined,
@@ -57,9 +59,10 @@ export async function createAgentVersionDraft(
         operator_enabled: v.operator_enabled,
         operator_model: v.operator_model,
         operator_tool_ids: v.operator_tool_ids,
+        pipeline_ids: v.pipeline_ids,
         status: "draft",
         created_by: params.actorUserId,
-      })
+      } as never)
       .select("id,version_number")
       .single();
 
@@ -102,8 +105,8 @@ export async function createAgentWithDraft(
       kind: "mcp_agent",
       priority: params.priority,
       created_by: params.actorUserId,
-    })
-    .select("id")
+      } as never)
+      .select("id")
     .single();
   if (agentError || !agent) {
     return { ok: false, stage: "agent", message: agentError?.message ?? "agent_insert_failed" };
@@ -122,3 +125,4 @@ export async function createAgentWithDraft(
   }
   return { ok: true, agentId: agent.id, versionId: draft.id, versionNumber: draft.version_number };
 }
+

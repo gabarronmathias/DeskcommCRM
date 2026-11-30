@@ -22,6 +22,7 @@ export interface PublishedAgentConfig {
   systemPrompt: string;
   provider: string;
   model: string;
+  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
   credentialId: string | null;
   maxSteps: number;
   historyMessageWindow: number;
@@ -74,6 +75,7 @@ interface Row {
   system_prompt: string;
   provider: string;
   model: string;
+  reasoning_effort: string | null;
   credential_id: string | null;
   max_steps: number;
   history_message_window: number;
@@ -101,6 +103,7 @@ const SELECT_AGENT_CONFIG_COLUMNS = `a.id as agent_id,
             v.system_prompt,
             v.provider,
             v.model,
+            v.reasoning_effort,
             v.credential_id,
             v.max_steps,
             v.history_message_window,
@@ -120,6 +123,12 @@ const SELECT_AGENT_CONFIG_COLUMNS = `a.id as agent_id,
             v.pipeline_ids,
             v.created_by as version_created_by,
             a.created_by as agent_created_by`;
+
+type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+const REASONING_EFFORTS = new Set<ReasoningEffort>(['minimal', 'low', 'medium', 'high', 'xhigh']);
+function isReasoningEffort(value: string | null): value is ReasoningEffort {
+  return value !== null && REASONING_EFFORTS.has(value as ReasoningEffort);
+}
 
 /** Mapeamento Row (snake_case do banco) → PublishedAgentConfig, compartilhado
  * pelas duas variantes de loader (por channel_session e por agent id). */
@@ -141,6 +150,7 @@ function mapAgentConfigRow(r: Row): PublishedAgentConfig {
     systemPrompt: r.system_prompt,
     provider: r.provider,
     model: r.model,
+    reasoningEffort: isReasoningEffort(r.reasoning_effort) ? r.reasoning_effort : null,
     credentialId: r.credential_id,
     maxSteps: r.max_steps,
     historyMessageWindow: r.history_message_window,
@@ -232,3 +242,4 @@ export function matchesHandoffKeyword(signal: string, keywords: readonly string[
   const lower = signal.toLowerCase();
   return keywords.some((k) => lower.includes(k));
 }
+

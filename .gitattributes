@@ -1,0 +1,3 @@
+supabase/baseline.sql -text
+supabase/migrations/MANIFEST.md -text
+

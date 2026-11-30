@@ -113,6 +113,10 @@ export type AuditAction =
   | "platform_admin.conversation_viewed"
   | "platform_admin.tenants_listed"
   | "platform_admin.tenant_viewed"
+  | "platform_admin.tenant_member_role_changed"
+  | "platform_admin.sarah_model_changed"
+  | "platform_admin.sarah_model_tested"
+  | "platform_admin.sarah_rollback"
   | "platform_admin.onboarding_company_saved"
   | "platform_admin.onboarding_operation_saved"
   | "platform_admin.onboarding_sarah_saved"
@@ -292,3 +296,4 @@ export type AuditAction =
   // "quem mexeu no cadastro dela?". Fundir as duas obrigaria a ler o metadata
   // para saber qual das duas coisas aconteceu.
   | "org.branding_updated";
+
