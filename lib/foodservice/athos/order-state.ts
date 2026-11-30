@@ -77,6 +77,8 @@ export interface AthosCartItem {
   quantity: number;
   unitPriceCents: number;
   modifiers: ReadonlyArray<{ name: string; priceDeltaCents: number }>;
+  /** Adaptações sem preço, persistidas como observação do item no payload do pedido. */
+  notes?: ReadonlyArray<string>;
 }
 
 export function emptyAthosOrderSnapshot(): AthosOrderSnapshot {
@@ -129,4 +131,3 @@ function createAthosTransitionError(from: AthosOrderState, to: AthosOrderState):
   err.to = to;
   return err;
 }
-

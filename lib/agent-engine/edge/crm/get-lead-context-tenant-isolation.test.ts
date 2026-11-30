@@ -98,4 +98,18 @@ describe("getLeadContext — telefone igual em tenants diferentes", () => {
     expect(result).toMatchObject({ ok: false, error: { code: "conversation_not_found" } });
     expect(tenant.calls.some(({ sql }) => sql.includes("from messages"))).toBe(false);
   });
+
+  it("limita a nova jornada ao inbound de início sem remover histórico antigo", async () => {
+    const tenant = databaseForTenant(TENANT_A, "contact-a");
+    await getLeadContext(
+      tenant.db,
+      {} as Parameters<typeof getLeadContext>[1],
+      { tenantId: TENANT_A, leadId: "contact-a", conversationId: `${TENANT_A}-conversation` },
+      { historyLimit: 20, maxTokens: 1000, historyStartMessageId: "start-message-id" },
+    );
+    const historyQuery = tenant.calls.find(({ sql }) => sql.includes("from messages"));
+    expect(historyQuery?.sql).toContain("start_message.created_at");
+    expect(historyQuery?.params[3]).toBe("start-message-id");
+    expect(tenant.calls.every(({ sql }) => !/delete\s+from\s+messages/i.test(sql))).toBe(true);
+  });
 });

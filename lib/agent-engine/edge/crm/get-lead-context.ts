@@ -31,6 +31,10 @@ export interface LeadContextKnobs {
   historyLimit: number;
   /** Teto do payload serializado, contado por countPayloadTokens (default 1000). */
   maxTokens: number;
+  /** Limite inclusivo da jornada de homologação; o histórico anterior fica auditável no banco. */
+  historySince?: string | null;
+  /** ID da mensagem de início; permite corte exato mesmo com timestamps iguais. */
+  historyStartMessageId?: string | null;
 }
 
 /** Uma mensagem do histórico, já curada. */
@@ -206,9 +210,10 @@ export async function getLeadContext(
      where organization_id = $1
        and contact_id = $2
        and type in ('next_action_approved', 'next_action_dismissed')
+       and ($3::timestamptz is null or performed_at >= $3::timestamptz)
      order by performed_at desc, id desc
      limit 1`,
-    [input.tenantId, input.leadId],
+    [input.tenantId, input.leadId, knobs.historySince ?? null],
   );
   const lastHumanDecision = decisaoRows[0] ? paraDecisao(decisaoRows[0]) : null;
 
@@ -220,9 +225,18 @@ export async function getLeadContext(
            from messages
            where organization_id = $1 and conversation_id = $2
              and direction in ('inbound', 'outbound')
+             and (
+               ($4::uuid is not null and created_at >= (
+                 select start_message.created_at from messages start_message
+                  where start_message.organization_id = $1
+                    and start_message.conversation_id = $2
+                    and start_message.id = $4::uuid
+               ))
+               or ($4::uuid is null and ($5::timestamptz is null or sent_at >= $5::timestamptz))
+             )
            order by sent_at desc, id desc
            limit $3`,
-          [input.tenantId, conversationId, knobs.historyLimit],
+          [input.tenantId, conversationId, knobs.historyLimit, knobs.historyStartMessageId ?? null, knobs.historySince ?? null],
         )
       ).rows.reverse()
     : [];

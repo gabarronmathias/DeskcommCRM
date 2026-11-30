@@ -455,6 +455,7 @@ function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<string,
       quantity: item.quantity,
       unit_price_cents: item.unitPriceCents,
       modifiers: item.modifiers,
+      notes: item.notes ?? [],
       line_total_cents: item.quantity * (item.unitPriceCents + item.modifiers.reduce((sum, modifier) => sum + modifier.priceDeltaCents, 0)),
     })),
   };
@@ -553,4 +554,3 @@ export function buildAthosOrderWriteResult(
     athosCreatedAt: new Date().toISOString(),
   };
 }
-

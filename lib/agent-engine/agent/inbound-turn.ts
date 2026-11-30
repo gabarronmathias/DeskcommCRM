@@ -121,6 +121,8 @@ import {
 } from '../guardrails/jailbreak/classifier';
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { tryHandleAthosOrderBridge } from './athos-bridge-handler';
+import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
+import { applyChopperiaSalesGuidance } from '../../foodservice/athos/sales-guidance';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -721,6 +723,8 @@ export interface AgentTurnInput {
   channelSessionId: string;
   /** conversa do CRM — destino do send_message. */
   conversationId: string;
+  /** Mensagem inbound do payload confiável do drain; ausente em follow-ups. */
+  inboundMessageId?: string;
   /** monta a abertura APÓS o ritual de leitura (inbound vs. bloco temporal do follow-up). */
   buildOpening: (ritual: {
     previous: LeadCheckpointRow | null;
@@ -967,17 +971,34 @@ export async function runAgentTurn(
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
-  const system =
+  let system =
     agentConfig !== null && agentConfig.casesEnabled
       ? `${systemWithMemory}\n\n${CASES_SYSTEM_BLOCK}`
       : systemWithMemory;
-  const previous = await latestCheckpoint(pool, tenantId, leadId);
-  const leadState = await getLeadState(pool, tenantId, leadId);
+  const homologation = job.kind === 'inbound_turn' && input.inboundMessageId
+    ? await prepareHomologationJourney(pool, {
+        tenantId,
+        contactId: leadId,
+        conversationId: input.conversationId,
+        messageId: input.inboundMessageId,
+      })
+    : { active: false, startedAt: null, reset: false };
+  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
+    'select slug from organizations where id = $1 limit 1',
+    [tenantId],
+  );
+  system = applyChopperiaSalesGuidance(system, tenantRows[0]?.slug ?? null);
+  const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
+  const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
   const openingContext = await getLeadContext(
     pool,
     deps.crmCfg,
     { tenantId, leadId, conversationId: input.conversationId },
-    turnContextKnobs,
+    {
+      ...turnContextKnobs,
+      historySince: homologation.active ? homologation.startedAt : null,
+      historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+    },
   );
   if (!openingContext.ok) {
     // Sem contexto não há turno: transiente (CRM fora) OU permanente (lead
@@ -1035,7 +1056,7 @@ export async function runAgentTurn(
   // summary DURÁVEL segue vindo do checkpoint de fechamento; aqui ele só alimenta o prompt.
   let effectivePrevious = previous;
   let effectiveContext = openingContext.context;
-  if (deps.knobs.compaction !== undefined) {
+  if (!homologation.active && deps.knobs.compaction !== undefined) {
     const compacted = await maybeCompact(
       pool,
       deps.llmCfg,
@@ -1086,12 +1107,16 @@ export async function runAgentTurn(
   // Índice da memória durável do lead (F3-05) — headlines dentro do orçamento fixo,
   // injetado no SUFIXO da abertura (não invalida o prefixo cacheável F2-17). Montado
   // DEPOIS do flush (F3-07) para que as notas gravadas neste turno já entrem no índice.
-  const notesIndexBlock = await buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens);
+  const notesIndexBlock = homologation.active
+    ? ''
+    : await buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens);
   // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
   // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
   // lead entrou no contexto DESTE turno.
   {
-    const { rows: noteIdRows } = await pool.query<{ id: string }>(
+    const { rows: noteIdRows } = homologation.active
+      ? { rows: [] as Array<{ id: string }> }
+      : await pool.query<{ id: string }>(
       'select id from lead_notes where organization_id = $1 and contact_id = $2 order by created_at',
       [tenantId, leadId],
     );
@@ -1310,7 +1335,11 @@ export async function runAgentTurn(
             pool,
             deps.crmCfg,
             { tenantId, leadId, conversationId: input.conversationId },
-            turnContextKnobs,
+            {
+              ...turnContextKnobs,
+              historySince: homologation.active ? homologation.startedAt : null,
+              historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+            },
           );
           // Sem esta linha a projeção da abertura seria decorativa: bastaria o
           // modelo chamar esta ferramenta para receber o contexto CRU de volta,
@@ -1450,7 +1479,9 @@ export async function runAgentTurn(
           organizationId: tenantId,
           kbVersionId: agentConfig.activeKbVersionId,
           query,
-          topK: agentConfig.ragTopK,
+          topK: tenantRows[0]?.slug === 'chopperia-do-gordo'
+            ? Math.min(agentConfig.ragTopK, 3)
+            : agentConfig.ragTopK,
           threshold: agentConfig.ragSimilarityThreshold,
           jobId: job.id,
         }, { log: runLog });
@@ -2270,7 +2301,7 @@ export async function runAgentTurn(
   // timeline recebe o DIFF, nunca o snapshot. Emitir a cada turno encheria a
   // tela com "a IA pensou" e enterraria a única linha que muda o que alguém
   // faria a seguir.
-  const checkpointAnterior = await latestCheckpoint(pool, tenantId, leadId);
+  const checkpointAnterior = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
   await insertCheckpoint(pool, { tenantId, leadId, jobId: job.id, content });
 
   // ── O TURNO DO OPERADOR (spec 16 §3.2) ─────────────────────────────────────
@@ -2501,6 +2532,7 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
     await runAgentTurn(deps, job, pool, ctx, {
       channelSessionId: payload.channel_session_id,
       conversationId: payload.conversation_id,
+      inboundMessageId: payload.inbound_message_id,
       buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta, entregues }) =>
         buildOpeningMessage(previous, leadState, context, notesIndexBlock, projeta, entregues),
     });

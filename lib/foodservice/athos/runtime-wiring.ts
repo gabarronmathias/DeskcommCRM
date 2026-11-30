@@ -110,12 +110,23 @@ export async function handleFoodserviceOrderTurn(
     return {
       handled: true,
       responseText:
-        `Não consegui confirmar no cardápio: ${cartSelection.unresolvedNames.join(', ')}. ` +
-        'Por isso, ainda não registrei o pedido. Pode me dizer o nome do item como aparece no cardápio?',
+        `Esse sabor (${cartSelection.unresolvedNames.join(', ')}) não apareceu no meu cardápio aqui agora. ` +
+        'Posso confirmar com a equipe para você. Ainda não registrei nenhum pedido.',
       partySize: previousSnapshot.partySize,
       cartItems: previousSnapshot.cartItems,
       state: previousSnapshot.state,
       errorCode: 'athos_product_not_found',
+      fulfillment: previousSnapshot.fulfillment,
+    };
+  }
+  if (cartSelection.ambiguousNames.length > 0) {
+    return {
+      handled: true,
+      responseText: `Temos mais de um tamanho para ${cartSelection.ambiguousNames.join(', ')}. Você prefere Grande ou Individual?`,
+      partySize: previousSnapshot.partySize,
+      cartItems: previousSnapshot.cartItems,
+      state: previousSnapshot.state,
+      errorCode: null,
       fulfillment: previousSnapshot.fulfillment,
     };
   }
@@ -166,7 +177,7 @@ export async function handleFoodserviceOrderTurn(
 }
 
 const ORDER_OR_MENU_SIGNAL_RE =
-  /\b(?:card[aá]pio|menu|pedido|pedir|encomenda|comprar|quero|preciso|tortas?|bolos?|retirada|retirar|delivery|entrega|entregar|pix|pagamento|pagar|amanh[aã]|hoje)\b/i;
+  /\b(?:card[aá]pio|menu|pizza|pizzas|pedido|pedir|encomenda|comprar|quero|preciso|tortas?|bolos?|retirada|retirar|delivery|entrega|entregar|pix|pagamento|pagar|amanh[aã]|hoje)\b/i;
 
 async function handleConfirmation(
   deps: RuntimeWiringDeps,
@@ -549,6 +560,7 @@ function mergeCart(
       map.set(item.externalProductId, {
         ...existing,
         quantity: existing.quantity + item.quantity,
+        notes: Array.from(new Set([...(existing.notes ?? []), ...(item.notes ?? [])])),
       });
     }
   }
@@ -558,4 +570,3 @@ function mergeCart(
 export function newIdempotencyKey(): string {
   return randomUUID();
 }
-

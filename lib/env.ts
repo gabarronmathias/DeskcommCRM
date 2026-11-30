@@ -107,6 +107,11 @@ const schema = z.object({
   ANTHROPIC_API_KEY: z.string().optional().default(""),
   OPENAI_API_KEY: z.string().optional().default(""),
 
+  // Homologação temporária do atendimento Sarah: ambos vazios/desligados por padrão.
+  // O reset só é permitido para o tenant e telefone exatos quando configurados.
+  SARAH_HOMOLOGATION_TENANT_ID: z.string().optional().default(""),
+  SARAH_HOMOLOGATION_PHONE: z.string().optional().default(""),
+
   // Fusão (Fase 4): DONO ÚNICO dos eventos ai_agent.dispatch_requested.
   // 'engine' (default) = o worker agent-engine é o único consumidor (o cron
   // agent-dispatcher vira no-op mecânico); 'native' = o dispatcher EPIC-13
