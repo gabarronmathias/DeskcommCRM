@@ -124,6 +124,12 @@ import { tryHandleAthosOrderBridge } from './athos-bridge-handler';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
 import {
   applyChopperiaSalesGuidance,
+  hasMultipleQuestions,
+  hasSarahIntroduced,
+  isBroadPizzaDiscoveryRequest,
+  isExplicitPizzaListRequest,
+  isPizzaCatalogDump,
+  suppressRepeatedSarahIntroduction,
   shouldRequestChopperiaCatalogConfirmation,
 } from '../../foodservice/athos/sales-guidance';
 
@@ -990,7 +996,6 @@ export async function runAgentTurn(
     'select slug from organizations where id = $1 limit 1',
     [tenantId],
   );
-  system = applyChopperiaSalesGuidance(system, tenantRows[0]?.slug ?? null);
   const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
   const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
   const openingContext = await getLeadContext(
@@ -1014,6 +1019,14 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  const isChopperia = tenantRows[0]?.slug === 'chopperia-do-gordo';
+  const sarahAlreadyIntroduced = isChopperia && hasSarahIntroduced(openingContext.context.messages);
+  const broadPizzaDiscovery = isChopperia && isBroadPizzaDiscoveryRequest(inboundSignal) &&
+    !isExplicitPizzaListRequest(inboundSignal);
+  system = applyChopperiaSalesGuidance(system, tenantRows[0]?.slug ?? null, {
+    hasSarahIntroduced: sarahAlreadyIntroduced,
+    broadPizzaDiscovery,
+  });
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
@@ -1517,10 +1530,38 @@ export async function runAgentTurn(
     send_message: tool({
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
+        const bodyWithoutRepeatedIntro = suppressRepeatedSarahIntroduction(body, sarahAlreadyIntroduced);
+        if (bodyWithoutRepeatedIntro === '') {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_repeated_introduction',
+              message: 'Você já se apresentou nesta conversa. Reescreva sem repetir seu nome ou apresentação e mantenha a resposta ao cliente.',
+            },
+          };
+        }
+        if (isChopperia && hasMultipleQuestions(bodyWithoutRepeatedIntro)) {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_multiple_questions',
+              message: 'Faça somente uma pergunta curta sobre um assunto nesta mensagem. Escolha o próximo dado a descobrir e deixe os demais para os próximos turnos.',
+            },
+          };
+        }
+        if (broadPizzaDiscovery && isPizzaCatalogDump(bodyWithoutRepeatedIntro)) {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_pizza_discovery_listing',
+              message: 'Esta pessoa fez uma pergunta ampla sobre pizzas, não pediu uma lista. Remova os nomes dos produtos e faça apenas uma pergunta para descobrir a preferência.',
+            },
+          };
+        }
         // F4-04: sinaliza (independente do gate F4-01/F4-08) se ESTA candidata é uma
         // promessa fora de tabela — usado só para correlacionar com o jailbreak no fim do
         // turno. A detecção é determinística (decidePromise); sem tabela do tenant = no-op.
-        if (promiseTable !== null && !decidePromise({ candidate: body, table: promiseTable }).allow) {
+        if (promiseTable !== null && !decidePromise({ candidate: bodyWithoutRepeatedIntro, table: promiseTable }).allow) {
           outOfTablePromiseAttempted = true;
         }
         // Cadeia de guardrails (F2-13): stop/opt-out → anti-ban → spinning rodam
@@ -1546,7 +1587,7 @@ export async function runAgentTurn(
             leadId,
             jobId: job.id,
             channelSessionId: input.channelSessionId,
-            body,
+            body: bodyWithoutRepeatedIntro,
             optedOutThisTurn,
             // ponytail: channel_sessions.daily_message_limit do CRM ainda não é lido
             // no runtime — null cai nos degraus de warm-up (conservadores). Injetar
@@ -2029,7 +2070,7 @@ export async function runAgentTurn(
 
   // Fase 0 (convergência): a tool de conhecimento só entra quando o agente
   // publicado tem KB ativa — def estática permanece no AGENT_TOOL_DEFS (prefixo).
-  if (agentConfig?.activeKbVersionId == null) {
+  if (agentConfig?.activeKbVersionId == null || broadPizzaDiscovery) {
     delete rawTools.search_knowledge;
   }
 
@@ -2064,7 +2105,16 @@ export async function runAgentTurn(
       if (catalogoEntregue.length > 0) {
         runLog.info('capacidades de catálogo entregues ao operador', { entregues: catalogoEntregue });
       }
-      const mcp = await buildMcpTurnTools(deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configDoTurno, runLog);
+      const configConsultivo = broadPizzaDiscovery
+        ? {
+            ...configDoTurno,
+            toolIds: configDoTurno.toolIds.filter((id) => id !== 'crm_search_food_products' && id !== 'crm_search_products'),
+          }
+        : configDoTurno;
+      if (broadPizzaDiscovery && configConsultivo.toolIds.length !== configDoTurno.toolIds.length) {
+        runLog.info('busca de catálogo adiada para descoberta de preferência da Chopperia');
+      }
+      const mcp = await buildMcpTurnTools(deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configConsultivo, runLog);
       if (mcp !== null) {
         mcpCleanup = mcp.cleanup;
         for (const [name, mcpTool] of Object.entries(mcp.tools)) {
