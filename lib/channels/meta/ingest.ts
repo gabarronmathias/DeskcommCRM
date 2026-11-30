@@ -24,6 +24,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ARCHIVED_AT, queryTolerantToMissingArchived } from "../archived";
+import { aplicarEfeitosPosEntrada } from "../pos-entrada";
 import { phoneLookupVariants } from "../phone-variants";
 import type { InboundMessageEvent } from "./webhook";
 
@@ -91,6 +92,7 @@ function previewOf(e: InboundMessageEvent): string {
 export async function ingestMetaInbound(
   admin: Admin,
   e: InboundMessageEvent,
+  requestId?: string,
 ): Promise<IngestOutcome> {
   const sessao = await sessionByPhoneNumberId(admin, e.phoneNumberId);
   // Sem sessão: a mensagem é de um número que não administramos. Devolver 200 (o
@@ -165,9 +167,27 @@ export async function ingestMetaInbound(
     p_at: e.sentAt.toISOString(),
   } as never);
 
+  const messageId = (inserida as { id: string } | null)?.id ?? "";
+  // Efeitos pós-entrada rodam só após um insert novo. A constraint
+  // (organization_id, external_id) faz reentregas retornarem acima como
+  // `duplicate`, impedindo um segundo dispatch para a mesma mensagem.
+  if (messageId) {
+    await aplicarEfeitosPosEntrada(admin as never, {
+      organizationId: orgId,
+      contactId: contactId as string,
+      conversationId: conversationId as string,
+      messageId,
+      channelSessionId: sessao.id,
+      texto: e.type === "text" ? e.text ?? null : null,
+      nomeDoContato: e.profileName ?? null,
+      requestId,
+      origem: "meta_webhook",
+    });
+  }
+
   return {
     status: "ingested",
-    messageId: (inserida as { id: string } | null)?.id ?? "",
+    messageId,
     conversationId: conversationId as string,
   };
 }

@@ -68,7 +68,7 @@ const INBOUND_BODY = "bom dia, qual o prazo de entrega?";
  * é justamente alcançar `invokeBot`, não testar os guards (isso é o
  * ai-response-bot-veto.test.ts).
  */
-function makeAdminStub() {
+function makeAdminStub(options: { hasPublishedAgent?: boolean } = {}) {
   const inserted: Array<{ table: string; row: Record<string, unknown> }> = [];
 
   const from = (table: string) => {
@@ -131,7 +131,12 @@ function makeAdminStub() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const terminais: any = {
       maybeSingle: () =>
-        Promise.resolve({ data: consultaDePublicado ? null : single, error: null }),
+        Promise.resolve({
+          data: consultaDePublicado
+            ? options.hasPublishedAgent ? { id: AGENT_ID } : null
+            : single,
+          error: null,
+        }),
       single: () => Promise.resolve({ data: single, error: null }),
       insert: (row: Record<string, unknown>) => {
         inserted.push({ table, row });
@@ -216,6 +221,16 @@ afterEach(() => {
 });
 
 describe("ai-response-worker — resolução do modelo numa instalação self-host", () => {
+  it("worker legado cede a resposta quando o Agent Engine tem agente publicado", async () => {
+    const { stub } = makeAdminStub({ hasPublishedAgent: true });
+    vi.mocked(createAdminClient).mockReturnValue(stub as unknown as ReturnType<typeof createAdminClient>);
+
+    const result = await processMessageReceived(eventRow);
+
+    expect(result).toMatchObject({ status: "skipped", reason: "engine_owns_reply" });
+    expect(destinos).toEqual([]);
+  });
+
   it("com só ANTHROPIC_API_KEY, a chamada chega ao provider e o cliente é respondido", async () => {
     const result = await processMessageReceived(eventRow);
 
