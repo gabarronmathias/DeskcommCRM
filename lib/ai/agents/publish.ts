@@ -38,7 +38,7 @@ export async function publishAgentVersion(
   const rpcName = params.useInstallationKey
     ? "fn_publish_ai_agent_version_installation_key"
     : "fn_publish_ai_agent_version";
-  const invokeRpc = admin.rpc as unknown as (
+  const invokeRpc = admin.rpc.bind(admin) as unknown as (
     name: string,
     args: { p_org_id: string; p_agent_id: string; p_version_id: string },
   ) => Promise<{ data: unknown; error: { message?: string } | null }>;

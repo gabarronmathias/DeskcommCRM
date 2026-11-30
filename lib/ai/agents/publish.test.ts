@@ -3,11 +3,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { publishAgentVersion } from "./publish";
 
 function adminClient() {
-  const rpc = vi.fn(async () => ({
-    data: [{ agent_id: "agent-1", version_id: "version-1", previous_version_id: null, published_at: "now" }],
-    error: null,
-  }));
-  return { client: { rpc } as unknown as SupabaseClient, rpc };
+  const rpc = vi.fn(function (this: { rest?: object }) {
+    if (!this.rest) throw new TypeError("SupabaseClient.rpc requires its client context");
+    return Promise.resolve({
+      data: [{ agent_id: "agent-1", version_id: "version-1", previous_version_id: null, published_at: "now" }],
+      error: null,
+    });
+  });
+  const client = { rpc, rest: {} } as unknown as SupabaseClient;
+  return { client, rpc };
 }
 
 describe("publishAgentVersion", () => {
