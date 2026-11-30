@@ -1,10 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAgentWithDraft, createAgentVersionDraft } from "@/lib/ai/agents/create-with-draft";
-import { escolherModeloDoProvedor } from "@/lib/ai/agents/escolher-modelo";
 import { publishAgentVersion } from "@/lib/ai/agents/publish";
 import { chaveDePlataforma } from "@/lib/ai/runtime/agent";
 import { versionCreateSchema } from "@/lib/ai/agents/validation";
 import { operationSchema, sarahSettingsSchema } from "./schema";
+import { resolveSarahProvider, type SarahProviderModel } from "./sarah-provider";
 
 const CHOPPERIA_ID = "20e9decd-4c08-4363-a080-e088e1357ffd";
 const CHOPPERIA_META_PHONE_NUMBER_ID = "1173046102563059";
@@ -80,10 +80,7 @@ function buildFoodservicePrompt(input: {
   ].filter(Boolean).join("\n\n");
 }
 
-function providerFromSettings(settings: unknown): string {
-  const provider = record(record(settings).llm).provider;
-  return typeof provider === "string" && provider.trim() ? provider.trim() : "anthropic";
-}
+const SUPPORTED_PROVIDER_IDS = ["anthropic", "openai", "google", "openrouter", "alibaba"];
 
 /** Cria ou atualiza somente a versão draft da Sarah, sempre no tenant informado. */
 export async function provisionSarahDraft(
@@ -136,22 +133,32 @@ export async function provisionSarahDraft(
     return { ok: false, error: `O catálogo da Chopperia precisa conter 192 produtos; encontrados: ${productCount}.` };
   }
 
-  const provider = providerFromSettings(settings);
-  const { data: models, error: modelsError } = await admin.from("ai_models")
-    .select("model_id,is_default_for_provider,supports_tools,input_price_per_million_cents,output_price_per_million_cents")
-    .eq("provider", provider).is("deprecated_at", null);
-  if (modelsError) return { ok: false, error: "Não foi possível carregar os modelos disponíveis da empresa." };
-  const chosen = escolherModeloDoProvedor((models ?? []) as Parameters<typeof escolherModeloDoProvedor>[0]);
-  if (!chosen.escolhido) return { ok: false, error: "Não há modelo disponível com suporte a ferramentas para publicar a Sarah." };
-
+  const providerIds = [...new Set([
+    ...SUPPORTED_PROVIDER_IDS,
+    ...(typeof record(record(settings).llm).provider === "string" ? [String(record(record(settings).llm).provider)] : []),
+  ])];
   const { data: credential, error: credentialError } = await admin.from("ai_provider_credentials")
-    .select("id").eq("organization_id", input.organizationId).eq("provider", provider)
-    .eq("is_active", true).not("validated_at", "is", null).limit(1).maybeSingle();
+    .select("id,provider").eq("organization_id", input.organizationId).in("provider", providerIds)
+    .eq("is_active", true).not("validated_at", "is", null).order("created_at", { ascending: false });
   if (credentialError) return { ok: false, error: "Não foi possível validar a credencial de IA da empresa." };
-  const credentialId = credential?.id ?? null;
-  if (!credentialId && !chaveDePlataforma(provider)) {
-    return { ok: false, error: `Não há uma credencial validada nem uma chave de instalação para ${provider}.` };
+  const credentialsByProvider = Object.fromEntries((credential ?? []).map((item) => [item.provider, item.id]));
+
+  const { data: models, error: modelsError } = await admin.from("ai_models")
+    .select("provider,model_id,is_default_for_provider,supports_tools,input_price_per_million_cents,output_price_per_million_cents")
+    .in("provider", providerIds).is("deprecated_at", null);
+  if (modelsError) return { ok: false, error: "Não foi possível carregar os modelos disponíveis da empresa." };
+  const resolution = resolveSarahProvider({
+    settings,
+    models: (models ?? []) as SarahProviderModel[],
+    credentialsByProvider,
+    hasPlatformKey: (provider) => chaveDePlataforma(provider) !== null,
+  });
+  if (!resolution.ok) {
+    return resolution.reason === "credential"
+      ? { ok: false, error: `Não há uma credencial validada nem uma chave de instalação para ${resolution.provider}.` }
+      : { ok: false, error: "Não há modelo disponível com suporte a ferramentas para publicar a Sarah." };
   }
+  const { provider, modelId, credentialId } = resolution;
 
   const version = versionCreateSchema.safeParse({
     system_prompt: buildFoodservicePrompt({
@@ -161,7 +168,7 @@ export async function provisionSarahDraft(
       deliveryRules: foodservice.delivery_rules ?? record(foodservice.operation).delivery_rules ?? setup.delivery_rules ?? null,
     }),
     provider,
-    model: chosen.modelId,
+    model: modelId,
     credential_id: credentialId,
     tool_ids: FOOD_TOOL_IDS,
     channel_session_id: channels[0]!.id,
@@ -270,3 +277,4 @@ export async function publishSarahDraft(
   if (!result.ok) return { ok: false, error: "O fluxo normal de publicação recusou a versão da Sarah." };
   return { ok: true, state: await readSarahAgentState(admin, input.organizationId) };
 }
+
