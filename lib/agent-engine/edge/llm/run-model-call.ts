@@ -15,6 +15,8 @@
  * cacheWriteTokens}. Validado no ai@7 via scripts/smoke-llm.sh (modelo real) —
  * upgrade de major re-valida esses paths pelo mesmo gate (regra dura 16).
  */
+import { createHash } from "node:crypto";
+
 import { generateText, stepCountIs, type ModelMessage, type ToolSet } from "ai";
 import type pg from "pg";
 import { z } from "zod";
@@ -26,7 +28,7 @@ import { decidirParaOSeam } from "./binding-do-ponto";
 import { resolveOrgLlmConfig, type LlmEdgeConfig, type LlmResolveOverride } from "./credentials";
 import { costCents } from "./pricing";
 import { createDefaultRegistry, type ProviderRegistry } from "./providers";
-import { buildStablePrefix } from "./stable-prefix";
+import { buildStablePrefix, stablePrefixHash } from "./stable-prefix";
 
 // Call sites FORA da camada importam os tipos daqui — nunca de 'ai' direto
 // (o seam é a única porta). `tool` idem: é como o agente define ToolSet sem
@@ -74,6 +76,8 @@ const paramsSchema = z
 
 export interface RunModelCallInput {
   tenantId: string;
+  conversationId?: string | null;
+  agentVersionId?: string | null;
   leadId?: string | null;
   jobId?: string | null;
   variantId?: string | null;
@@ -105,6 +109,33 @@ export interface RunModelCallInput {
 export interface RunModelCallDeps {
   registry?: ProviderRegistry;
   log?: Logger;
+}
+
+function instrumentTools(
+  tools: ToolSet | undefined,
+  log: Logger | undefined,
+  fields: { tenant_id: string; conversation_id: string | null; correlation_id: string | null },
+): ToolSet | undefined {
+  if (tools === undefined || log === undefined) return tools;
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, definition]) => {
+      const execute = definition.execute;
+      if (typeof execute !== "function") return [name, definition];
+      return [name, {
+        ...definition,
+        execute: async (...args: Parameters<typeof execute>) => {
+          const startedAt = Date.now();
+          log.info("sarah latency: tool started", { ...fields, tool: name });
+          try { return await execute(...args); }
+          finally {
+            log.info("sarah latency: tool completed", {
+              ...fields, tool: name, tool_duration_ms: Date.now() - startedAt,
+            });
+          }
+        },
+      }];
+    }),
+  ) as ToolSet;
 }
 
 /**
@@ -207,7 +238,9 @@ export async function runModelCall(
   // Só re-resolve a credencial quando o painel apontou para OUTRA que não a já
   // carregada — decifrar duas vezes a mesma chave é custo puro no caminho
   // quente, e cada decifragem é mais um instante com plaintext em memória.
+  const publishedAgentCall = input.agentVersionId != null;
   const precisaOutraCredencial =
+    !publishedAgentCall &&
     decisao.origem === "binding" &&
     (decisao.provider !== padrao.provider || decisao.credentialId !== null);
 
@@ -220,7 +253,7 @@ export async function runModelCall(
 
   await assertBudget(db, input.tenantId, config.monthlyBudgetCents);
 
-  const model = decisao.modelId;
+  const model = publishedAgentCall ? input.model : decisao.modelId;
   if (model === null || model === undefined) {
     throw new Error(
       "modelo LLM não definido — configure o ponto no painel de provedores, " +
@@ -250,7 +283,18 @@ export async function runModelCall(
     system: input.system,
     tools: input.tools,
     cacheTtl: cfg.cacheTtl ?? "1h",
+    provider: config.provider,
   });
+  const staticPrefixHash = await stablePrefixHash({ system: input.system, tools: prefix.tools });
+  const promptCacheKey = createHash("sha256")
+    .update(["foodservice", input.tenantId, input.agentVersionId ?? "runtime", staticPrefixHash].join(":"), "utf8")
+    .digest("hex");
+  const toolFields = {
+    tenant_id: input.tenantId,
+    conversation_id: input.conversationId ?? null,
+    correlation_id: input.jobId ?? input.conversationId ?? null,
+  };
+  const measuredTools = instrumentTools(prefix.tools, deps.log, toolFields);
 
   const startedAt = Date.now();
   let result: Awaited<ReturnType<typeof generateText>>;
@@ -269,17 +313,45 @@ export async function runModelCall(
     const apiKey = callModel.startsWith("opencode/")
       ? await lerChaveOpenCodeZenDoVault(db)
       : callConfig.apiKey;
-    return generateText({
+    deps.log?.info("sarah latency: model request started", {
+      ...toolFields, provider: callConfig.provider, model: callModel, purpose,
+      reasoning_effort: callModel === "gpt-6.1-terra" ? "low" : null,
+    });
+    const requestStartedAt = Date.now();
+    let stepStartedAt = requestStartedAt;
+    const generated = await generateText({
       model: callFactory(apiKey, callModel, baseUrl),
       system: prefix.system,
       messages: input.messages,
-      tools: prefix.tools,
+      tools: measuredTools,
       stopWhen: input.maxSteps === undefined ? undefined : stepCountIs(input.maxSteps),
       temperature,
       topP,
       topK,
       maxOutputTokens,
+      ...(callConfig.provider === "openai" ? {
+        providerOptions: {
+          openai: {
+            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: "low" as const, reasoningMode: "standard" as const } : {}),
+            promptCacheKey,
+            promptCacheOptions: { mode: "explicit" as const, ttl: "30m" as const },
+          },
+        },
+      } : {}),
+      onStepFinish: ({ finishReason }) => {
+        const now = Date.now();
+        deps.log?.info("sarah latency: model step completed", {
+          ...toolFields, provider: callConfig.provider, model: callModel, purpose,
+          step_duration_ms: now - stepStartedAt, finish_reason: finishReason,
+        });
+        stepStartedAt = now;
+      },
     });
+    deps.log?.info("sarah latency: model response complete", {
+      ...toolFields, provider: callConfig.provider, model: callModel, purpose,
+      openai_total_ms: callConfig.provider === "openai" ? Date.now() - requestStartedAt : null,
+    });
+    return generated;
   };
 
   try {
@@ -321,7 +393,7 @@ export async function runModelCall(
     });
 
     const falhaPrimaria = normalizarErro(err);
-    const fallback = config.fallback;
+    const fallback = publishedAgentCall ? null : config.fallback;
     const falhaElegivel = new Set([
       "credencial_recusada",
       "modelo_inexistente",
@@ -423,9 +495,16 @@ export async function runModelCall(
   // Só métricas — nunca conteúdo de mensagem (PII) nem chave.
   deps.log?.info("llm: chamada concluída", {
     organization_id: input.tenantId,
+    conversation_id: input.conversationId ?? null,
+    correlation_id: input.jobId ?? input.conversationId ?? null,
     provider: effectiveConfig.provider,
     model: effectiveModel,
     purpose,
+    reasoning_effort: effectiveModel === "gpt-6.1-terra" ? "low" : null,
+    prompt_cache_mode: effectiveConfig.provider === "openai" ? "explicit" : null,
+    prompt_cache_ttl: effectiveConfig.provider === "openai" ? "30m" : null,
+    cache_hit: usage.cacheReadTokens > 0,
+    cached_input_percent: usage.inputTokens > 0 ? Math.round((usage.cacheReadTokens / usage.inputTokens) * 10000) / 100 : 0,
     // POR QUE este modelo, e não só QUAL: é a diferença entre um log que
     // confirma o que aconteceu e um que explica uma configuração que não
     // pegou. Vira coluna em llm_calls na frente de logs.
