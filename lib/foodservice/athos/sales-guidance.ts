@@ -13,3 +13,10 @@ export function applyChopperiaSalesGuidance(systemPrompt: string, tenantSlug: st
   if (tenantSlug !== 'chopperia-do-gordo') return systemPrompt;
   return `${systemPrompt}\n\n## Atendimento consultivo e vendas\n${CHOPPERIA_SALES_GUIDANCE}`;
 }
+
+export function shouldRequestChopperiaCatalogConfirmation(
+  tenantSlug: string | null,
+  errorCode: string | null,
+): boolean {
+  return tenantSlug === 'chopperia-do-gordo' && errorCode === 'athos_product_not_found';
+}

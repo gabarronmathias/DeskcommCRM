@@ -122,7 +122,10 @@ import {
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { tryHandleAthosOrderBridge } from './athos-bridge-handler';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
-import { applyChopperiaSalesGuidance } from '../../foodservice/athos/sales-guidance';
+import {
+  applyChopperiaSalesGuidance,
+  shouldRequestChopperiaCatalogConfirmation,
+} from '../../foodservice/athos/sales-guidance';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -1168,6 +1171,19 @@ export async function runAgentTurn(
       log: runLog,
     });
     if (bridge !== null) {
+      if (shouldRequestChopperiaCatalogConfirmation(tenantRows[0]?.slug ?? null, bridge.outcome.errorCode)) {
+        await openCase(
+          pool,
+          { tenantId, conversationId: input.conversationId, agentId: agentConfig?.agentId ?? null },
+          {
+            title: 'Confirmar sabor solicitado com a equipe',
+            summary: 'O item solicitado não apareceu no catálogo ativo; a Sarah informou que a equipe vai confirmar.',
+            blocker: 'Confirmar disponibilidade do sabor e retornar ao cliente.',
+            contextSnapshot: { reason: 'catalog_item_not_found' },
+            source: 'guardrail_autofallback',
+          },
+        );
+      }
       const bridgeChannel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, turnCrmCfg)))(pool);
       const chain = await runBeforeSend({
         pool,

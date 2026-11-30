@@ -111,7 +111,7 @@ export async function handleFoodserviceOrderTurn(
       handled: true,
       responseText:
         `Esse sabor (${cartSelection.unresolvedNames.join(', ')}) não apareceu no meu cardápio aqui agora. ` +
-        'Posso confirmar com a equipe para você. Ainda não registrei nenhum pedido.',
+        'Já deixei uma solicitação para a equipe confirmar para você. Ainda não registrei nenhum pedido.',
       partySize: previousSnapshot.partySize,
       cartItems: previousSnapshot.cartItems,
       state: previousSnapshot.state,

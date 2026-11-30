@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyChopperiaSalesGuidance, CHOPPERIA_SALES_GUIDANCE } from './sales-guidance';
+import {
+  applyChopperiaSalesGuidance,
+  CHOPPERIA_SALES_GUIDANCE,
+  shouldRequestChopperiaCatalogConfirmation,
+} from './sales-guidance';
 
 describe('Sarah consultative foodservice guidance', () => {
   it('limits broad catalog answers and discovers preferences before recommendations or checkout', () => {
@@ -12,5 +16,11 @@ describe('Sarah consultative foodservice guidance', () => {
   it('applies only to the Chopperia tenant slug', () => {
     expect(applyChopperiaSalesGuidance('base', 'chopperia-do-gordo')).toContain(CHOPPERIA_SALES_GUIDANCE);
     expect(applyChopperiaSalesGuidance('base', 'tortas-do-calmon')).toBe('base');
+  });
+
+  it('opens a human confirmation only for missing Chopperia catalog items', () => {
+    expect(shouldRequestChopperiaCatalogConfirmation('chopperia-do-gordo', 'athos_product_not_found')).toBe(true);
+    expect(shouldRequestChopperiaCatalogConfirmation('tortas-do-calmon', 'athos_product_not_found')).toBe(false);
+    expect(shouldRequestChopperiaCatalogConfirmation('chopperia-do-gordo', null)).toBe(false);
   });
 });
