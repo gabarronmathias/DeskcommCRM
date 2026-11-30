@@ -54,6 +54,10 @@ const SESSION = "44444444-4444-4444-8444-444444444444";
 const USER = "55555555-5555-4555-8555-555555555555";
 const CONTA = "6a3572a15f7d1751ab117832";
 const THREAD = "6a76a2dc4b8fe115e5f6c300";
+const credencialMetaSessao: { phoneNumberId: string | null; token: string | null } = {
+  phoneNumberId: null,
+  token: null,
+};
 
 // O admin client é usado para assinar mídia e para resolver a credencial de
 // sessão. Aqui a sessão NUNCA tem credencial gravada (é o estado de quem só
@@ -69,7 +73,23 @@ vi.mock("@/lib/supabase/admin", () => ({
       }),
     },
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: credencialMetaSessao.token
+              ? {
+                  meta_phone_number_id: credencialMetaSessao.phoneNumberId,
+                  meta_token_encrypted: "\\xdeadbeef",
+                }
+              : null,
+            error: null,
+          }),
+        }),
+      }),
+    }),
+    rpc: async (name: string) => ({
+      data: name === "fn_decrypt_oauth" ? credencialMetaSessao.token : null,
+      error: null,
     }),
   }),
 }));
@@ -124,6 +144,7 @@ function projetar(linha: Row, select: string): Row {
 interface Forma {
   providerConversationId?: string | null;
   provider?: string;
+  metaPhoneNumberId?: string;
 }
 
 function conversaCompleta(forma: Forma = {}): Row {
@@ -141,7 +162,8 @@ function conversaCompleta(forma: Forma = {}): Row {
       organization_id: ORG,
       provider,
       waha_session_name: provider === "waha" ? "default" : null,
-      meta_phone_number_id: provider === "meta_cloud" ? "1103328999528818" : null,
+      meta_phone_number_id:
+        provider === "meta_cloud" ? (forma.metaPhoneNumberId ?? "1103328999528818") : null,
       zernio_account_id: provider === "zernio" ? CONTA : null,
       status: "WORKING",
       archived_at: null,
@@ -237,6 +259,8 @@ function respostaOk(messageId = "wamid.OK") {
 }
 
 afterEach(() => {
+  credencialMetaSessao.phoneNumberId = null;
+  credencialMetaSessao.token = null;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -410,6 +434,38 @@ describe("nenhum desfecho diz `sent` sem nada ter saído", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("envia pelo token da sessão Meta mesmo sem credencial no env", async () => {
+    credencialMetaSessao.phoneNumberId = "1173046102563059";
+    credencialMetaSessao.token = "token-sessao-meta-teste";
+    vi.stubEnv("META_PHONE_NUMBER_ID", "");
+    vi.stubEnv("META_SYSTEM_USER_TOKEN", "");
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: "wamid.SESSION" }] }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { supabase } = makeSupabase(
+      conversaCompleta({ provider: "meta_cloud", metaPhoneNumberId: "1173046102563059" }),
+    );
+    const msg = await sendMessageHandler(supabase, ctx, texto());
+
+    expect(msg.status).toBe("sent");
+    expect(msg.external_id).toBe("wamid.SESSION");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+      "/v22.0/1173046102563059/messages",
+    );
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      "Bearer token-sessao-meta-teste",
+    );
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      messaging_product: "whatsapp",
+      to: "595991733685",
+    });
+  });
+
   it("o MODELO sai pelo canal da conversa — não pelo número da Meta", async () => {
     // Medido antes deste caso: `_handler.ts` desviava `type:'template'` para
     // `sendTemplateForSession`, que lê `META_PHONE_NUMBER_ID` e
@@ -455,3 +511,4 @@ describe("nenhum desfecho diz `sent` sem nada ter saído", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+

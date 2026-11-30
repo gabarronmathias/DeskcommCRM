@@ -169,6 +169,23 @@ export function decidirBinding(entrada: EntradaDaDecisao): DecisaoDeBinding {
     };
   }
 
+  // Chamadas auxiliares do turno podem herdar provider/model/credencial do
+  // agente publicado (ex.: classificador de estágio e checkpoint). Para esses
+  // pontos o binding explícito e o knob de ambiente acima continuam vencendo;
+  // sem eles, descartar o override deixaria modelId nulo quando a organização
+  // não configura default_model — e o inbound morreria antes da resposta.
+  if (entrada.agentePublicado !== null) {
+    const agente = entrada.agentePublicado;
+    return {
+      provider: agente.provider,
+      modelId: agente.model ?? entrada.padraoDaOrganizacao.defaultModel,
+      credentialId: agente.credentialId,
+      baseUrl: null,
+      origem: "agente_publicado",
+      avisos,
+    };
+  }
+
   // 4 · O padrão da organização.
   return {
     provider: entrada.padraoDaOrganizacao.provider,
@@ -197,3 +214,4 @@ function avisosDeCapacidade(ponto: PontoDeIa | undefined, modelId: string): stri
     `Este ponto precisa de um modelo de embedding, e "${modelId}" não parece ser um. A busca no seu material pode parar de encontrar o conteúdo certo.`,
   ];
 }
+

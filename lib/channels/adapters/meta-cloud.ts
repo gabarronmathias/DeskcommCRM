@@ -80,29 +80,11 @@ export const metaCloudAdapter: ChannelAdapter = {
     return digits.length > 0 ? digits : null;
   },
 
-  /**
-   * DÍVIDA CONHECIDA, deixada de propósito — não é descuido.
-   *
-   * A credencial deste canal também pode viver na SESSÃO (a tela de "Conectar
-   * canal oficial" grava `meta_token_encrypted` desde a 0118), e `isConfigured`
-   * é síncrono: não consulta o banco. Numa instalação que conectou pela tela e
-   * não escreveu `.env`, isto devolve `false`, e o handler (`_handler.ts:370`)
-   * grava `queued` com `queued_reason: meta_not_configured` sem nunca chamar
-   * `send` — mensagem parada no inbox, sem erro, com o canal conectado.
-   *
-   * O canal intermediado JÁ passou por isso e resolveu devolvendo `true` e
-   * fazendo o `send` lançar (ver `adapters/zernio.ts`). O mesmo conserto cabe
-   * aqui, mas ele muda um contrato com dois testes explícitos
-   * (`tests/unit/channel-adapter-meta.test.ts`) cuja justificativa escrita é
-   * "mesmo contrato do outro canal" — justificativa que o fork já não sustenta.
-   *
-   * Trocar contrato testado exige uma mudança própria, com os testes revistos de
-   * propósito e não de passagem. Fica registrado aqui para quem for fazê-la.
-   */
   isConfigured(): boolean {
-    // Síncrono por contrato. Com credencial na sessão, quem confirma é o `send`
-    // (async) — ver o comentário acima.
-    return metaCredsFromEnv() !== null;
+    // A credencial pode estar cifrada em channel_sessions. A verificação é
+    // assíncrona e por número; o handler deve chamar send(), que resolve a
+    // sessão, em vez de encerrar o fluxo olhando apenas o env.
+    return true;
   },
 
   /**
@@ -168,9 +150,9 @@ export const metaCloudAdapter: ChannelAdapter = {
     // Sessão primeiro, env como fallback. O `sessionRef` do canal oficial É o
     // `phone_number_id` (ver `resolveSessionRef`), então ele é a chave da busca.
     const creds = await resolveMetaCreds(createAdminClient(), envelope.sessionRef);
-    // Mesmo contrato do outro canal: sem credencial é NOOP, não exceção. A UI mostra
-    // o banner de "canal não conectado"; transformar em erro mudaria comportamento.
-    if (!creds) return { externalId: null };
+    // O handler traduz este erro nomeado para `queued`; retornar externalId null
+    // seria marcado como `sent` mesmo sem nenhuma chamada à Meta.
+    if (!creds) throw new Error("meta_not_configured");
 
     const corpo = mediaPayload(envelope) ?? { type: "text", text: { body: envelope.body ?? "" } };
 
@@ -206,3 +188,4 @@ export const metaCloudAdapter: ChannelAdapter = {
     return { externalId: body.messages?.[0]?.id ?? null };
   },
 };
+
