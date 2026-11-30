@@ -10,6 +10,7 @@
  * fonte é sempre `ctx.organizationId` (token/cookie), NUNCA o input.
  */
 import { z } from "zod";
+import { searchFoodCatalogProducts } from "./foodservice-catalog-search";
 
 import type { McpToolDefinition } from "../types";
 
@@ -101,40 +102,65 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
 };
 
 const produtosFoodserviceInputShape = {
-  termo: z.string().trim().min(2).describe("Parte do nome ou descrição do item do cardápio."),
-  limite: z.number().int().min(1).max(20).optional().default(10),
+  termo: z.string().trim().min(2).max(120).describe("Nome exato ou parcial, categoria, sabor, tamanho ou característica da descrição do item."),
+  limite: z.number().int().min(1).max(100).optional().default(20),
+  offset: z.number().int().min(0).optional().default(0),
   somente_disponiveis: z.boolean().optional().default(true),
 };
 
 /** Busca no catálogo nativo Foodservice, sempre limitado ao tenant do turno. */
 export const crmSearchFoodProducts: McpToolDefinition<typeof produtosFoodserviceInputShape> = {
   name: "crm_search_food_products",
-  description: "Busca itens e adicionais do cardápio Foodservice da própria empresa. Use para consultar nomes, preços e disponibilidade; nunca invente esses dados nem use o catálogo de outra loja.",
+  description: "Busca no catálogo completo do tenant por nome exato ou parcial, sabor, tamanho, categoria e características da descrição. A busca consulta todo o catálogo ativo antes de ranquear; se houver mais resultados, use offset com proxima_pagina até localizar o item. Devolve preço, descrição, disponibilidade e adicionais. Mostre ao cliente apenas opções relevantes; não despeje listas extensas.",
   inputSchema: produtosFoodserviceInputShape,
   category: "read",
   requiresRole: "agent",
   requiresScope: "mcp:read",
   requiresAdditionalScopes: ["products:read"],
   handler: async (input, ctx) => {
-    let query = ctx.supabase.from("food_products")
-      .select("id,category_id,name,description,price_cents,is_available")
+    const allProducts: Array<{
+      id: string;
+      category_id: string | null;
+      name: string;
+      description: string | null;
+      price_cents: number;
+      is_available: boolean;
+      sort_order: number;
+    }> = [];
+    for (let rangeStart = 0; ; rangeStart += FOOD_CATALOG_SOURCE_PAGE_SIZE) {
+      let query = ctx.supabase.from("food_products")
+        .select("id,category_id,name,description,price_cents,is_available,sort_order")
+        .eq("organization_id", ctx.organizationId)
+        .order("id", { ascending: true })
+        .range(rangeStart, rangeStart + FOOD_CATALOG_SOURCE_PAGE_SIZE - 1);
+      if (input.somente_disponiveis) query = query.eq("is_available", true);
+      const { data, error } = await query;
+      if (error) throw new Error(`buscar_cardapio_foodservice_falhou: ${error.message}`);
+      const page = data ?? [];
+      allProducts.push(...page);
+      if (page.length < FOOD_CATALOG_SOURCE_PAGE_SIZE) break;
+    }
+
+    const { data: categories, error: categoriesError } = await ctx.supabase.from("food_categories")
+      .select("id,name,description")
       .eq("organization_id", ctx.organizationId)
-      .ilike("name", `%${input.termo}%`)
-      .limit(input.limite);
-    if (input.somente_disponiveis) query = query.eq("is_available", true);
-
-    const { data: products, error } = await query;
-    if (error) throw new Error(`buscar_cardapio_foodservice_falhou: ${error.message}`);
-    const rows = products ?? [];
-    const productIds = rows.map((product) => product.id);
-    if (productIds.length === 0) return { produtos: [], aviso: "nenhum item encontrado no cardápio desta empresa" };
-
-    const [{ data: categories, error: categoriesError }, { data: groups, error: groupsError }] = await Promise.all([
-      ctx.supabase.from("food_categories").select("id,name").eq("organization_id", ctx.organizationId),
-      ctx.supabase.from("food_modifier_groups").select("id,product_id,name,min_select,max_select,is_required")
-        .eq("organization_id", ctx.organizationId).in("product_id", productIds).eq("is_active", true),
-    ]);
+      .eq("is_active", true);
     if (categoriesError) throw new Error(`buscar_categoria_foodservice_falhou: ${categoriesError.message}`);
+
+    const ranked = searchFoodCatalogProducts({
+      products: allProducts,
+      categories: categories ?? [],
+      term: input.termo,
+      availableOnly: input.somente_disponiveis,
+    });
+    const total = ranked.length;
+    const page = ranked.slice(input.offset, input.offset + input.limite);
+    const rows = page.map(({ product }) => product);
+    const productIds = rows.map((product) => product.id);
+    const { data: groups, error: groupsError } = productIds.length === 0
+      ? { data: [], error: null }
+      : await ctx.supabase.from("food_modifier_groups").select("id,product_id,name,min_select,max_select,is_required")
+        .eq("organization_id", ctx.organizationId).in("product_id", productIds).eq("is_active", true);
     if (groupsError) throw new Error(`buscar_adicionais_foodservice_falhou: ${groupsError.message}`);
 
     const groupRows = groups ?? [];
@@ -145,6 +171,7 @@ export const crmSearchFoodProducts: McpToolDefinition<typeof produtosFoodservice
       : { data: [], error: null };
     if (modifiersResult.error) throw new Error(`buscar_opcoes_foodservice_falhou: ${modifiersResult.error.message}`);
 
+    const hasMore = input.offset + rows.length < total;
     return {
       produtos: rows.map((product) => ({
         nome: product.name,
@@ -164,6 +191,13 @@ export const crmSearchFoodProducts: McpToolDefinition<typeof produtosFoodservice
           })),
         })),
       })),
+      total_encontrado: total,
+      offset: input.offset,
+      tem_mais: hasMore,
+      ...(hasMore ? { proxima_pagina: input.offset + rows.length } : {}),
+      ...(total === 0 ? { aviso: "nenhum item encontrado no catálogo desta empresa" } : {}),
     };
   },
 };
+
+const FOOD_CATALOG_SOURCE_PAGE_SIZE = 500;
