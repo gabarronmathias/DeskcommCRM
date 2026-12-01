@@ -124,6 +124,8 @@ export async function loadPlaybook(
      * sempre à frente.
      */
     agentLayer?: string;
+    /** Doutrina estável, controlada pela plataforma e inserida após compliance. */
+    platformAddendum?: string;
   },
 ): Promise<LoadedPlaybook> {
   const { rows } = await db.query<{ layer: PlaybookLayer; version_id: string; content: string }>(
@@ -146,6 +148,7 @@ export async function loadPlaybook(
     }
   }
   const agentLayer = opts?.agentLayer;
+  const platformAddendum = opts?.platformAddendum ?? '';
   return {
     prompt: composePlaybook(
       LAYER_ORDER.flatMap((layer) => {
@@ -153,8 +156,10 @@ export async function loadPlaybook(
           return [{ layer, content: agentLayer }];
         }
         const row = byLayer.get(layer);
-        return row ? [{ layer, content: row.content }] : [];
+        if (!row) return [];
+        return [{ layer, content: row.content }];
       }),
+      platformAddendum,
     ),
     versionIds,
   };
@@ -167,9 +172,17 @@ export async function loadPlaybook(
  */
 export function composePlaybook(
   layers: ReadonlyArray<{ layer: PlaybookLayer; content: string }>,
+  platformAddendum = '',
 ): string {
   const byLayer = new Map(layers.map((l) => [l.layer, l.content]));
   return LAYER_ORDER.filter((layer) => byLayer.has(layer))
-    .map((layer) => `=== playbook:${layer} ===\n${byLayer.get(layer) ?? ''}`)
+    .map((layer) => {
+      const content = byLayer.get(layer) ?? '';
+      const platformContent = layer === 'platform' && platformAddendum !== ''
+        ? `${content}\n\n${platformAddendum}`
+        : content;
+      return `=== playbook:${layer} ===\n${platformContent}`;
+    })
     .join('\n\n');
 }
+

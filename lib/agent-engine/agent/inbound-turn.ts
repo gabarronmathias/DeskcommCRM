@@ -120,18 +120,9 @@ import {
   type JailbreakLevel,
 } from '../guardrails/jailbreak/classifier';
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
-import { tryHandleAthosOrderBridge } from './athos-bridge-handler';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
-import {
-  applyChopperiaSalesGuidance,
-  hasMultipleQuestions,
-  hasSarahIntroduced,
-  isBroadPizzaDiscoveryRequest,
-  isExplicitPizzaListRequest,
-  isPizzaCatalogDump,
-  suppressRepeatedSarahIntroduction,
-  shouldRequestChopperiaCatalogConfirmation,
-} from '../../foodservice/athos/sales-guidance';
+import { runFoodserviceAction, type FoodserviceAction } from '../../foodservice/athos/runtime-wiring';
+import { commercialDoctrineForAgent, COMMERCIAL_DOCTRINE_VERSION } from './commercial-doctrine';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -285,6 +276,38 @@ export const AGENT_TOOL_DEFS = {
         .record(z.string(), z.string())
         .describe('valor de cada parâmetro, na chave que a tela de templates mostra (ex.: "1", "2")'),
     }).passthrough(),
+  },
+  foodservice_search_catalog: {
+    description: 'Consulta produtos disponíveis no catálogo ativo deste tenant e retorna seus dados oficiais.',
+    inputSchema: z.object({ query: z.string().min(1) }).strict(),
+  },
+  foodservice_read_cart: {
+    description: 'Lê os itens e o estado de checkout do carrinho desta conversa.',
+    inputSchema: z.object({}).strict(),
+  },
+  foodservice_recommend_products: {
+    description: 'Busca produtos atuais do catálogo relacionados ao contexto de recomendação e exclui itens que não devem ser sugeridos. Retorna somente dados estruturados do catálogo.',
+    inputSchema: z.object({ query: z.string().min(1), exclude_product_ids: z.array(z.string().uuid()).optional() }).strict(),
+  },
+  foodservice_add_item: {
+    description: 'Adiciona produto selecionado pelo ID do catálogo. O servidor valida produto, tenant, preço e quantidade.',
+    inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
+  },
+  foodservice_remove_item: {
+    description: 'Remove produto identificado pelo ID do carrinho.',
+    inputSchema: z.object({ product_id: z.string().uuid() }).strict(),
+  },
+  foodservice_set_quantity: {
+    description: 'Define a quantidade de um produto existente no carrinho.',
+    inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
+  },
+  foodservice_set_checkout: {
+    description: 'Registra dados de checkout informados pelo cliente, sujeitos à validação server-side de disponibilidade, endereço, região, frete e pagamento.',
+    inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
+  },
+  foodservice_confirm_order: {
+    description: 'Registra somente quando o checkout está completo e a última mensagem inbound confiável do cliente contém confirmação explícita.',
+    inputSchema: z.object({}).strict(),
   },
 } as const;
 
@@ -964,13 +987,28 @@ export async function runAgentTurn(
       ? { historyLimit: agentConfig.historyMessageWindow, maxTokens: deps.knobs.maxContextTokens }
       : contextKnobs;
 
+  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
+    'select slug from organizations where id = $1 limit 1',
+    [tenantId],
+  );
+  const tenantSlug = tenantRows[0]?.slug ?? null;
+  const commercialDoctrineBlock = commercialDoctrineForAgent(tenantSlug, agentConfig?.agentName ?? null);
+  const isChopperiaSarah = commercialDoctrineBlock !== '';
+  if (isChopperiaSarah) {
+    runLog.info('doutrina comercial aplicada ao runtime da Sarah', {
+      version: COMMERCIAL_DOCTRINE_VERSION,
+    });
+  }
+
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
   // compliance continua à frente, sempre).
   const playbook = await loadPlaybook(
     pool,
     tenantId,
-    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
+    agentConfig !== null
+      ? { agentLayer: agentConfig.systemPrompt, ...(isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : {}) }
+      : isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : undefined,
   );
   // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
   // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
@@ -989,7 +1027,7 @@ export async function runAgentTurn(
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
-  let system =
+  const system =
     agentConfig !== null && agentConfig.casesEnabled
       ? `${systemWithMemory}\n\n${CASES_SYSTEM_BLOCK}`
       : systemWithMemory;
@@ -1000,11 +1038,7 @@ export async function runAgentTurn(
         conversationId: input.conversationId,
         messageId: input.inboundMessageId,
       })
-    : { active: false, startedAt: null, reset: false };
-  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
-    'select slug from organizations where id = $1 limit 1',
-    [tenantId],
-  );
+    : { active: false, startedAt: null, startedByMessageId: null, reset: false };
   const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
   const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
   const openingContext = await getLeadContext(
@@ -1014,7 +1048,7 @@ export async function runAgentTurn(
     {
       ...turnContextKnobs,
       historySince: homologation.active ? homologation.startedAt : null,
-      historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+      historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
     },
   );
   if (!openingContext.ok) {
@@ -1028,14 +1062,6 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
-  const isChopperia = tenantRows[0]?.slug === 'chopperia-do-gordo';
-  const sarahAlreadyIntroduced = isChopperia && hasSarahIntroduced(openingContext.context.messages);
-  const broadPizzaDiscovery = isChopperia && isBroadPizzaDiscoveryRequest(inboundSignal) &&
-    !isExplicitPizzaListRequest(inboundSignal);
-  system = applyChopperiaSalesGuidance(system, tenantRows[0]?.slug ?? null, {
-    hasSarahIntroduced: sarahAlreadyIntroduced,
-    broadPizzaDiscovery,
-  });
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
@@ -1180,76 +1206,7 @@ export async function runAgentTurn(
     }
   }
 
-  // Pedido de foodservice: resolver carrinho e confirmação antes do LLM, e só
-  // confirmar ao cliente após persistência no CRM. A gravação interna usa o
-  // mesmo modelo deskcomm_food que a tela de pedidos e o endpoint de status.
-  if (job.kind === 'inbound_turn' && inboundSignal.trim() !== '') {
-    const bridge = await tryHandleAthosOrderBridge({
-      pool,
-      organizationId: tenantId,
-      contactId: leadId,
-      conversationId: input.conversationId,
-      text: inboundSignal,
-      log: runLog,
-    });
-    if (bridge !== null) {
-      if (shouldRequestChopperiaCatalogConfirmation(tenantRows[0]?.slug ?? null, bridge.outcome.errorCode)) {
-        await openCase(
-          pool,
-          { tenantId, conversationId: input.conversationId, agentId: agentConfig?.agentId ?? null },
-          {
-            title: 'Confirmar sabor solicitado com a equipe',
-            summary: 'O item solicitado não apareceu no catálogo ativo; a Sarah informou que a equipe vai confirmar.',
-            blocker: 'Confirmar disponibilidade do sabor e retornar ao cliente.',
-            contextSnapshot: { reason: 'catalog_item_not_found' },
-            source: 'guardrail_autofallback',
-          },
-        );
-      }
-      const bridgeChannel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, turnCrmCfg)))(pool);
-      const chain = await runBeforeSend({
-        pool,
-        log: runLog,
-        tenantId,
-        leadId,
-        jobId: job.id,
-        channelSessionId: input.channelSessionId,
-        body: bridge.responseText,
-        optedOutThisTurn,
-        crmDailyLimit: null,
-        now: clock(),
-        sleep: deps.sleep,
-        lgpd,
-        send: (finalBody) => bridgeChannel.send({
-          tenantId,
-          leadId,
-          jobId: job.id,
-          seq: 1,
-          conversationId: input.conversationId,
-          body: finalBody,
-        }),
-      });
-      if (chain.status === 'vetoed') return;
-      const outcome = chain.outcome;
-      if (outcome.kind === 'sent' || outcome.kind === 'already_sent') return;
-      if (outcome.kind === 'blocked' || outcome.kind === 'queued') {
-        await applySendOutcome(
-          pool,
-          outcome.kind === 'queued'
-            ? {
-                kind: 'queued',
-                idempotencyKey: outcome.idempotencyKey,
-                crmMessageId: outcome.messageId,
-              }
-            : outcome,
-          { jobId: job.id, workerId: ctx.workerId, tenantId, leadId },
-          { queuedRetryDelayMs: deps.knobs.queuedRetryDelayMs },
-        );
-        throw new JobSettledError('foodservice bridge encerrou o job na disposição do canal');
-      }
-      throw new Error(`foodservice bridge: envio ${outcome.kind}`);
-    }
-  }
+  // Sarah escolhe tools estruturadas; operações validam e retornam dados ao modelo.
 
   // Estado do RUN — vive só neste closure (isolamento por construção, acc 3).
   let seq = 0;
@@ -1376,7 +1333,7 @@ export async function runAgentTurn(
             {
               ...turnContextKnobs,
               historySince: homologation.active ? homologation.startedAt : null,
-              historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+              historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
             },
           );
           // Sem esta linha a projeção da abertura seria decorativa: bastaria o
@@ -1539,38 +1496,10 @@ export async function runAgentTurn(
     send_message: tool({
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
-        const bodyWithoutRepeatedIntro = suppressRepeatedSarahIntroduction(body, sarahAlreadyIntroduced);
-        if (bodyWithoutRepeatedIntro === '') {
-          return {
-            ok: false,
-            error: {
-              code: 'sarah_repeated_introduction',
-              message: 'Você já se apresentou nesta conversa. Reescreva sem repetir seu nome ou apresentação e mantenha a resposta ao cliente.',
-            },
-          };
-        }
-        if (isChopperia && hasMultipleQuestions(bodyWithoutRepeatedIntro)) {
-          return {
-            ok: false,
-            error: {
-              code: 'sarah_multiple_questions',
-              message: 'Faça somente uma pergunta curta sobre um assunto nesta mensagem. Escolha o próximo dado a descobrir e deixe os demais para os próximos turnos.',
-            },
-          };
-        }
-        if (broadPizzaDiscovery && isPizzaCatalogDump(bodyWithoutRepeatedIntro)) {
-          return {
-            ok: false,
-            error: {
-              code: 'sarah_pizza_discovery_listing',
-              message: 'Esta pessoa fez uma pergunta ampla sobre pizzas, não pediu uma lista. Remova os nomes dos produtos e faça apenas uma pergunta para descobrir a preferência.',
-            },
-          };
-        }
         // F4-04: sinaliza (independente do gate F4-01/F4-08) se ESTA candidata é uma
         // promessa fora de tabela — usado só para correlacionar com o jailbreak no fim do
         // turno. A detecção é determinística (decidePromise); sem tabela do tenant = no-op.
-        if (promiseTable !== null && !decidePromise({ candidate: bodyWithoutRepeatedIntro, table: promiseTable }).allow) {
+        if (promiseTable !== null && !decidePromise({ candidate: body, table: promiseTable }).allow) {
           outOfTablePromiseAttempted = true;
         }
         // Cadeia de guardrails (F2-13): stop/opt-out → anti-ban → spinning rodam
@@ -1596,7 +1525,7 @@ export async function runAgentTurn(
             leadId,
             jobId: job.id,
             channelSessionId: input.channelSessionId,
-            body: bodyWithoutRepeatedIntro,
+            body: body,
             optedOutThisTurn,
             // ponytail: channel_sessions.daily_message_limit do CRM ainda não é lido
             // no runtime — null cai nos degraus de warm-up (conservadores). Injetar
@@ -1929,6 +1858,55 @@ export async function runAgentTurn(
     }),
   };
 
+  if (isChopperiaSarah) {
+    const executeFoodserviceAction = async (action: FoodserviceAction): Promise<unknown> => {
+      try {
+        return await runFoodserviceAction({
+          pool,
+          organizationId: tenantId,
+          contactId: leadId,
+          conversationId: input.conversationId,
+          tenantSlug: tenantRows[0]?.slug ?? '',
+        }, action, inboundSignal);
+      } catch (err) {
+        noteRunError(err instanceof Error ? err : new Error(String(err)));
+        return { ok: false, error: { code: 'foodservice_action_failed' } };
+      }
+    };
+    rawTools.foodservice_search_catalog = tool({ ...AGENT_TOOL_DEFS.foodservice_search_catalog,
+      execute: async ({ query }) => executeFoodserviceAction({ action: 'search_catalog', query }),
+    });
+    rawTools.foodservice_read_cart = tool({ ...AGENT_TOOL_DEFS.foodservice_read_cart,
+      execute: async () => executeFoodserviceAction({ action: 'get_cart' }),
+    });
+    rawTools.foodservice_recommend_products = tool({ ...AGENT_TOOL_DEFS.foodservice_recommend_products,
+      execute: async ({ query, exclude_product_ids }) => executeFoodserviceAction({
+        action: 'recommend_products', query, ...(exclude_product_ids ? { excludeProductIds: exclude_product_ids } : {}),
+      }),
+    });
+    rawTools.foodservice_add_item = tool({ ...AGENT_TOOL_DEFS.foodservice_add_item,
+      execute: async ({ product_id, quantity, notes, modifier_ids }) => executeFoodserviceAction({
+        action: 'add_item', productId: product_id, quantity,
+        ...(notes ? { notes } : {}), ...(modifier_ids ? { modifierIds: modifier_ids } : {}),
+      }),
+    });
+    rawTools.foodservice_remove_item = tool({ ...AGENT_TOOL_DEFS.foodservice_remove_item,
+      execute: async ({ product_id }) => executeFoodserviceAction({ action: 'remove_item', productId: product_id }),
+    });
+    rawTools.foodservice_set_quantity = tool({ ...AGENT_TOOL_DEFS.foodservice_set_quantity,
+      execute: async ({ product_id, quantity }) => executeFoodserviceAction({ action: 'set_quantity', productId: product_id, quantity }),
+    });
+    rawTools.foodservice_set_checkout = tool({ ...AGENT_TOOL_DEFS.foodservice_set_checkout,
+      execute: async ({ fulfillment, address, payment_method }) => executeFoodserviceAction({
+        action: 'set_checkout', ...(fulfillment ? { fulfillment } : {}), ...(address ? { address } : {}),
+        ...(payment_method ? { paymentMethod: payment_method } : {}),
+      }),
+    });
+    rawTools.foodservice_confirm_order = tool({ ...AGENT_TOOL_DEFS.foodservice_confirm_order,
+      execute: async () => executeFoodserviceAction({ action: 'confirm_order' }),
+    });
+  }
+
   // F3-02: a tool de agendamento (schedule_followup) só entra quando sua janela
   // está configurada — main.ts sempre a preenche pelos knobs do env; tenant/lead
   // vêm da ROW do job (closure), nunca do payload do modelo. É MUTANTE (cria
@@ -2079,7 +2057,7 @@ export async function runAgentTurn(
 
   // Fase 0 (convergência): a tool de conhecimento só entra quando o agente
   // publicado tem KB ativa — def estática permanece no AGENT_TOOL_DEFS (prefixo).
-  if (agentConfig?.activeKbVersionId == null || broadPizzaDiscovery) {
+  if (agentConfig?.activeKbVersionId == null) {
     delete rawTools.search_knowledge;
   }
 
@@ -2114,16 +2092,7 @@ export async function runAgentTurn(
       if (catalogoEntregue.length > 0) {
         runLog.info('capacidades de catálogo entregues ao operador', { entregues: catalogoEntregue });
       }
-      const configConsultivo = broadPizzaDiscovery
-        ? {
-            ...configDoTurno,
-            toolIds: configDoTurno.toolIds.filter((id) => id !== 'crm_search_food_products' && id !== 'crm_search_products'),
-          }
-        : configDoTurno;
-      if (broadPizzaDiscovery && configConsultivo.toolIds.length !== configDoTurno.toolIds.length) {
-        runLog.info('busca de catálogo adiada para descoberta de preferência da Chopperia');
-      }
-      const mcp = await buildMcpTurnTools(deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configConsultivo, runLog);
+      const mcp = await buildMcpTurnTools(deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configDoTurno, runLog);
       if (mcp !== null) {
         mcpCleanup = mcp.cleanup;
         for (const [name, mcpTool] of Object.entries(mcp.tools)) {

@@ -53,11 +53,51 @@ describe('homologation journey isolation', () => {
       tenantId, contactId: 'contact', conversationId: 'conversation', messageId: 'message',
     });
 
-    expect(result).toMatchObject({ active: true, reset: true, startedAt: '2026-11-30T15:00:00.000Z' });
+    expect(result).toMatchObject({
+      active: true,
+      reset: true,
+      startedAt: '2026-11-30T15:00:00.000Z',
+      startedByMessageId: 'message',
+    });
     expect(saved.value?.athos_order).toBeNull();
     expect(saved.value?.athos_order_history).toEqual([{ archived_at: expect.any(String), snapshot: prior }]);
     expect(sqlSeen.every((sql) => !/delete\s+from\s+messages/i.test(sql))).toBe(true);
     expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the first greeting message as the history boundary on later turns', async () => {
+    process.env.SARAH_HOMOLOGATION_TENANT_ID = tenantId;
+    process.env.SARAH_HOMOLOGATION_PHONE = '+55 11 93219-2207';
+    const pool = {
+      query: vi.fn(async () => ({ rows: [{
+        phone_number: '+5511932192207',
+        sent_at: '2026-11-30T15:05:00.000Z',
+        body: 'Quais pizzas vocês têm?',
+        metadata: {
+          sarah_homologation: {
+            enabled: true,
+            started_at: '2026-11-30T15:00:00.000Z',
+            started_by_message_id: 'journey-start-message',
+          },
+        },
+      }] })),
+      connect: vi.fn(),
+    } as unknown as pg.Pool;
+
+    const result = await prepareHomologationJourney(pool, {
+      tenantId,
+      contactId: 'contact',
+      conversationId: 'conversation',
+      messageId: 'current-message',
+    });
+
+    expect(result).toMatchObject({
+      active: true,
+      reset: false,
+      startedAt: '2026-11-30T15:00:00.000Z',
+      startedByMessageId: 'journey-start-message',
+    });
+    expect(pool.connect).not.toHaveBeenCalled();
   });
 
   it('does not reset a different tenant or an unauthorized phone', async () => {
@@ -82,3 +122,4 @@ describe('homologation journey isolation', () => {
     expect(pool.query).toHaveBeenCalledOnce();
   });
 });
+

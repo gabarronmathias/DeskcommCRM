@@ -7,6 +7,7 @@ const HOMOLOGATION_ORDER_KEY = 'athos_order';
 export interface HomologationJourney {
   active: boolean;
   startedAt: string | null;
+  startedByMessageId: string | null;
   reset: boolean;
 }
 
@@ -30,7 +31,7 @@ export async function prepareHomologationJourney(
   const configuredTenant = process.env.SARAH_HOMOLOGATION_TENANT_ID ?? '';
   const configuredPhone = normalizeHomologationPhone(process.env.SARAH_HOMOLOGATION_PHONE);
   if (!configuredTenant || configuredTenant !== input.tenantId || !configuredPhone) {
-    return { active: false, startedAt: null, reset: false };
+    return { active: false, startedAt: null, startedByMessageId: null, reset: false };
   }
 
   const { rows } = await pool.query<{
@@ -49,7 +50,7 @@ export async function prepareHomologationJourney(
   );
   const row = rows[0];
   if (!row || normalizeHomologationPhone(row.phone_number) !== configuredPhone) {
-    return { active: false, startedAt: null, reset: false };
+    return { active: false, startedAt: null, startedByMessageId: null, reset: false };
   }
 
   let metadata = row.metadata ?? {};
@@ -104,11 +105,15 @@ export async function prepareHomologationJourney(
   }
 
   const active = metadata[HOMOLOGATION_METADATA_KEY] as
-    | { enabled?: unknown; started_at?: unknown }
+    | { enabled?: unknown; started_at?: unknown; started_by_message_id?: unknown }
     | undefined;
   return {
     active: active?.enabled === true && typeof active.started_at === 'string',
     startedAt: typeof active?.started_at === 'string' ? active.started_at : null,
+    startedByMessageId: typeof active?.started_by_message_id === 'string'
+      ? active.started_by_message_id
+      : null,
     reset: current?.started_by_message_id !== input.messageId && isNewHomologationGreeting(row.body),
   };
 }
+
