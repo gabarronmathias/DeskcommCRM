@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 31770)
-Total output lines: 2622
-
 /**
  * Loop do agente v0 — handler do job `inbound_turn` (F2-09; blueprint 8.8).
  *
@@ -449,7 +446,1655 @@ export interface InboundTurnKnobs {
    */
   disclosureMode?: DisclosureMode;
   /**
-   * Camada SEMÂNTICA de prom…19770 tokens truncated…ff do catálogo são bloqueados —
+   * Camada SEMÂNTICA de promessa (F4-02) na cadeia before_send (gate 5 da ordem final F4-08).
+   * Ausente = camada NÃO roda (o gate fica no-op) — testes que não a exercitam a omitem; main.ts
+   * a preenche pelo env (PROMISE_SEMANTIC_*). `enabled=false` também mantém o gate no-op.
+   * CUSTO: com enabled, é UMA chamada de modelo auxiliar POR TENTATIVA DE ENVIO (não por turno).
+   */
+  promiseSemantic?: { enabled: boolean; model?: string };
+  /**
+   * Onda 5 (Task 5.1) — modelo auxiliar dos turnos `classify`/`decide_timing` do
+   * sistema de fluxos de follow-up (lib/agent-engine/agent/followup-flow-classify.ts).
+   * Ausente = usa o defaultModel da org (mesma convenção de stageClassifier/jailbreak).
+   */
+  followupAi?: { model?: string };
+}
+
+export interface InboundTurnDeps {
+  crmCfg: CrmEdgeConfig;
+  llmCfg: LlmEdgeConfig;
+  knobs: InboundTurnKnobs;
+  log: Logger;
+  /** testes: registry com provider fake — produção usa o default do seam */
+  registry?: ProviderRegistry;
+  /**
+   * Seam de canal (F2-25): fábrica do ChannelAdapter para o pool do job. Default =
+   * WAHA-via-CRM (o único adapter da v1). Trocar o adapter (ex.: Cloud API) NÃO
+   * muda este handler — prova em daemon/test/channel-adapter.test.ts.
+   */
+  channel?: (pool: pg.Pool) => ChannelAdapter;
+  /**
+   * Relógio injetável (F2-13) — a janela horária do gate anti-ban é avaliada nele.
+   * Default `() => new Date()`; os testes fixam um instante dentro da janela para
+   * determinismo.
+   */
+  clock?: () => Date;
+  /**
+   * Espera do throttle da cadeia before_send (F2-13) — injetável só para teste.
+   * Default = sleep real (runBeforeSend cai em `realSleep`). O E2E de fase (F2-18)
+   * passa um spy que registra o waitMs sem esperar de verdade: torna o espaçamento
+   * anti-ban observável no artefato de trace de forma determinística.
+   */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Checkpoint mais recente do lead — a memória que atravessa sessões. */
+export async function latestCheckpoint(
+  db: Queryable,
+  tenantId: string,
+  leadId: string,
+): Promise<LeadCheckpointRow | null> {
+  const { rows } = await db.query<LeadCheckpointRow>(
+    `select * from lead_checkpoints
+     where organization_id = $1 and contact_id = $2
+     order by seq desc
+     limit 1`,
+    [tenantId, leadId],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * O checkpoint DO TURNO indicado — não "o mais recente do lead".
+ *
+ * `latestCheckpoint` é a pergunta certa para ABRIR um turno e a errada para
+ * PROCESSAR um: entre o fim do turno N e o claim do job do Operador N cabe o turno
+ * N+1 inteiro. A fila ordena por `(priority, run_after)`, o job do Operador nasce
+ * com `run_after = now()` e o inbound com `now() + INBOUND_DEBOUNCE_MS` (8s) —
+ * então uma mensagem que chega enquanto o turno corrente fecha é servida ANTES, e o
+ * Operador N acordaria lendo a declaração N+1. O efeito é a mesma promessa
+ * executada duas vezes e um aviso aberto duas vezes para uma promessa só.
+ *
+ * A chave sempre viajou no payload (`origin_job_id`) e era usada só como campo de
+ * log. Sem índice novo: `idx_lead_checkpoints_latest (organization_id, contact_id,
+ * seq desc)` já restringe a varredura àquele lead, e o `job_id` filtra em cima.
+ */
+export async function checkpointDoJob(
+  db: Queryable,
+  tenantId: string,
+  leadId: string,
+  jobId: string,
+): Promise<LeadCheckpointRow | null> {
+  const { rows } = await db.query<LeadCheckpointRow>(
+    `select * from lead_checkpoints
+     where organization_id = $1 and contact_id = $2 and job_id = $3
+     order by seq desc
+     limit 1`,
+    [tenantId, leadId, jobId],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * A decisão de ENFILEIRAR o Operador — irmã de `decidirSeRoda`, que decide se ele
+ * RODA.
+ *
+ * A segunda era função pura desde o primeiro dia; a primeira ficou implícita em
+ * "sempre". A decisão (e) da spec declarou o custo em dinheiro (+1 chamada com o
+ * papel ligado) e ninguém declarou o custo em CAPACIDADE DE FILA, pago mesmo com o
+ * papel desligado — o default de toda instalação.
+ *
+ * Por turno, para escrever uma linha de log num contêiner que o dono do negócio
+ * nunca abre: um job, um slot de `QUEUE_MAX_CONCURRENCY` e a única vaga daquele
+ * lead no lote do claim (`distinct on (coalesce(contact_id, id))`). Sob rajada, é o
+ * turno de CRM sendo servido antes da próxima mensagem do cliente.
+ *
+ * O que se perde: o registro "papel_desligado" do handler. Aceitável — era um
+ * `log.info` de worker, que este arquivo classifica como não-superfície, e a linha
+ * do chamador o repõe no mesmo nível com custo zero de fila.
+ *
+ * O que isto NÃO conserta, e um leitor futuro vai supor que sim: com o papel
+ * desligado, promessa feita pelo Conversador continua sem registro na Central. Era
+ * assim antes e continua sendo.
+ */
+export function decidirSeEnfileiraOperador(input: {
+  temAgentePublicado: boolean;
+  papelLigado: boolean;
+}): { enfileira: boolean; porque: 'ligado' | 'sem_agente' | 'papel_desligado' } {
+  if (!input.temAgentePublicado) return { enfileira: false, porque: 'sem_agente' };
+  if (!input.papelLigado) return { enfileira: false, porque: 'papel_desligado' };
+  return { enfileira: true, porque: 'ligado' };
+}
+
+async function insertCheckpoint(
+  db: Queryable,
+  input: { tenantId: string; leadId: string; jobId: string; content: CheckpointContent },
+): Promise<void> {
+  await db.query(
+    `insert into lead_checkpoints (organization_id, contact_id, job_id, commitments, objections, next_action, rolling_summary, declaracao)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      input.tenantId,
+      input.leadId,
+      input.jobId,
+      JSON.stringify(input.content.commitments),
+      JSON.stringify(input.content.objections),
+      input.content.next_action,
+      input.content.rolling_summary,
+      // NULL (não `'{}'`) quando o modelo não declarou: a coluna preserva a
+      // distinção "não declarou" × "declarou que não havia nada" que o schema
+      // sustenta em memória. Gravar um objeto vazio aqui jogaria fora, no
+      // Postgres, a informação que o Zod tomou o cuidado de manter.
+      input.content.declaracao === undefined ? null : JSON.stringify(input.content.declaracao),
+    ],
+  );
+}
+
+/**
+ * Extrai e valida o JSON do fechamento. Tolerante a cerca de código e prosa em
+ * volta (pega do primeiro '{' ao último '}'); inválido → erro SEM o texto do
+ * modelo na mensagem (pode carregar PII da conversa) — o job re-tenta.
+ */
+export function parseCheckpointText(text: string): CheckpointContent {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end <= start) {
+    throw new Error('fechamento do turno sem JSON de checkpoint — run re-tentado pela fila');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    throw new Error('JSON de checkpoint inválido no fechamento do turno — run re-tentado pela fila');
+  }
+  const parsed = checkpointContentSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(raiz)'}: ${i.code}`).join('; ');
+    throw new Error(`checkpoint do fechamento com shape inválido (${issues}) — run re-tentado pela fila`);
+  }
+  return parsed.data;
+}
+
+/**
+ * Blocos do ritual de abertura (pt-br: é a língua do agente), compartilhados entre
+ * o turno inbound e o follow-up (F3-03) — checkpoint + resumo + estado do funil +
+ * contexto curado. Só o CABEÇALHO e o RODAPÉ mudam entre os dois tipos de turno.
+ */
+export function ritualBlocks(
+  previous: LeadCheckpointRow | null,
+  leadState: LeadStateRow | null,
+  context: LeadContext,
+  notesIndexBlock: string,
+  /**
+   * Projetar o contexto (spec 16 §4)? Default `false` para não mudar em silêncio
+   * o prompt de quem já chama isto (follow-up, resposta de caso) — cada chamador
+   * liga quando souber responder a pergunta que a projeção faz: "este turno
+   * consegue usar um id para alguma coisa?".
+   */
+  projeta = false,
+): string[] {
+  const checkpointBlock = previous
+    ? JSON.stringify({
+        commitments: previous.commitments,
+        objections: previous.objections,
+        next_action: previous.next_action,
+      })
+    : 'primeiro turno — sem checkpoint anterior';
+  const summaryBlock = previous?.rolling_summary ? previous.rolling_summary : '—';
+  // slot previsto na F2-09, preenchido pela F2-10: estado do funil no ritual de
+  // abertura — sem registro ainda, o lead está em "new" (default da 0008).
+  const stateBlock = leadState
+    ? JSON.stringify({
+        stage: leadState.stage,
+        qualification: leadState.qualification,
+        next_action: leadState.next_action,
+      })
+    : 'sem registro — o lead está em "new"';
+  return [
+    '## Checkpoint anterior (compromissos, objeções, próxima ação)',
+    checkpointBlock,
+    '',
+    '## Resumo acumulado da conversa',
+    summaryBlock,
+    '',
+    // Era "## Estado do funil (lead_state)". O nome da tabela no cabeçalho era
+    // vazamento gratuito — o modelo o lê e o repete, que é a porta 2 medida, só
+    // que sem nem precisar de uma ferramenta para carregá-la. O CONTEÚDO deste
+    // bloco (stage: 'qualifying') continua sendo vocabulário interno e continua
+    // aqui: `update_lead_state` precisa dele para marcar o próximo estágio.
+    // Sai no passo 6 da spec 16, junto com a ferramenta. Dívida declarada.
+    '## Estado do funil',
+    stateBlock,
+    '',
+    // Índice da memória durável do lead (F3-05): headlines + id, orçamento fixo. O
+    // corpo vem sob demanda (get_lead_note). Injetado AQUI, no SUFIXO — depois do
+    // prefixo cacheável (F2-17), como o bloco temporal da F3-03.
+    '## Memória do lead (índice de notas — corpo sob demanda via get_lead_note)',
+    notesIndexBlock,
+    '',
+    '## Contexto do lead (contato + últimas mensagens)',
+    // A projeção (spec 16 §4) fecha a terceira porta: sem ela, `lead_id`,
+    // `conversation_id` e `media_storage_path` chegam crus ao prompt — e UUID
+    // cru na tela do cliente foi MEDIDO. Ela só arma quando o turno não tem
+    // ferramenta de catálogo (ver `turnoProjeta`), porque é aí que esses ids
+    // não têm uso nenhum. Nos demais, quem cobre é o gate de saída.
+    JSON.stringify(projeta ? projetarContexto(context) : context),
+  ];
+}
+
+/** Abertura determinística do run inbound — o ritual em texto (pt-br). */
+export function buildOpeningMessage(
+  previous: LeadCheckpointRow | null,
+  leadState: LeadStateRow | null,
+  context: LeadContext,
+  notesIndexBlock: string,
+  projeta = false,
+  /**
+   * Ferramentas que saíram para o Operador (spec 16, passo 6). O prompt PRECISA
+   * deixar de citá-las — e esta é a parte que É a cura, não um acabamento.
+   *
+   * Remover a ferramenta e manter a instrução produziria o pior dos dois mundos:
+   * o modelo tentaria chamar o que não existe, gastaria passo com o erro, E o
+   * NOME continuaria no contexto — que é exatamente por onde o vazamento voltou
+   * quando limparam só a descrição (`crm_list_webhook_sources`, medido).
+   */
+  entregues: readonly string[] = [],
+): string {
+  const entregue = (nome: string): boolean => entregues.includes(nome);
+  return [
+    'Novo turno de atendimento: o lead enviou uma mensagem (a última inbound do histórico abaixo).',
+    '',
+    ...ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
+    '',
+    'Responda ao lead usando a tool send_message — NUNCA escreva a resposta como texto direto',
+    '(texto fora de tool é descartado pelo runtime). Use get_lead_context se precisar reler o contexto.',
+    // Quando o avanço do funil vira trabalho do Operador, o Conversador não
+    // precisa saber que existe um funil. É a diferença entre "não fale disso" e
+    // "não há disso no seu contexto" — a segunda não depende de obediência.
+    ...(entregue('update_lead_state')
+      ? []
+      : ['Houve avanço REAL no funil neste turno? Marque-o com update_lead_state (só o próximo estágio válido).']),
+    ...(entregue('save_lead_note')
+      ? []
+      : ['Aprendeu algo durável sobre o lead? Salve com save_lead_note (a headline entra no índice de memória).']),
+  ].join('\n');
+}
+
+/**
+ * Parâmetros do run que DIFEREM entre inbound (F2-09) e follow-up (F3-03): os ids
+ * de envio (de fonte confiável — payload do drain no inbound, row do lead no
+ * follow-up, nunca do payload do modelo) e a montagem da mensagem de abertura,
+ * chamada DEPOIS do ritual de leitura (o follow-up injeta o bloco temporal aqui,
+ * no SUFIXO — depois do prefixo cacheável, sem invalidar o cache F2-17).
+ */
+export interface AgentTurnInput {
+  /** número (channel_sessions.id do CRM) — chave da serialização anti-ban do envio. */
+  channelSessionId: string;
+  /** conversa do CRM — destino do send_message. */
+  conversationId: string;
+  /** Mensagem inbound do payload confiável do drain; ausente em follow-ups. */
+  inboundMessageId?: string;
+  /** monta a abertura APÓS o ritual de leitura (inbound vs. bloco temporal do follow-up). */
+  buildOpening: (ritual: {
+    previous: LeadCheckpointRow | null;
+    leadState: LeadStateRow | null;
+    context: LeadContext;
+    /** índice da memória do lead (F3-05), já dentro do orçamento; vai no sufixo. */
+    notesIndexBlock: string;
+    /**
+     * Projetar o contexto (spec 16 §4)? Decidido pelo turno, ver `turnoProjeta`.
+     *
+     * OPCIONAL no tipo, e a razão é externa ao desenho: `tests/invariants/**` é
+     * congelado por hook de governança, e torná-lo obrigatório forçaria a editar
+     * um invariante existente só para satisfazer o compilador — o que a catraca
+     * proíbe, com razão. `runAgentTurn` SEMPRE o passa; o opcional só existe para
+     * quem constrói um ritual à mão (testes).
+     *
+     * O custo está registrado: um chamador novo que esqueça o campo não projeta,
+     * em silêncio. A direção do esquecimento é a segura (comportamento de hoje,
+     * com o gate de saída cobrindo), mas é esquecimento mesmo assim.
+     */
+    projeta?: boolean;
+    /** ferramentas que saíram para o Operador — o prompt não pode citá-las. */
+    entregues?: readonly string[];
+  }) => string;
+}
+
+/**
+ * Núcleo do run do agente, compartilhado por inbound_turn (F2-09) e followup_turn
+ * (F3-03): ritual de abertura, loop de tools, fechamento com checkpoint e veto. Não
+ * guarda NADA entre invocações — sessão fresca por job (todo estado no closure). O
+ * que varia entre os dois tipos de turno vem em `input` (AgentTurnInput).
+ */
+/**
+ * O aviso de que o agente atendeu SEM as capacidades configuradas.
+ *
+ * Vai para a Central de avisos (`agent_inbox_items`) porque é lá que o dono do
+ * negócio olha — log de worker em VPS não é superfície de nada.
+ *
+ * Dedup por episódio ABERTO da organização (mesmo padrão do handoff): o defeito
+ * é sistêmico, não por conversa, e uma retentativa em rajada viraria dezenas de
+ * linhas idênticas — inbox inundado é inbox ignorado. Quem resolver o item e
+ * vir o problema voltar recebe um item novo, que é o comportamento certo.
+ *
+ * Best-effort de propósito: se ATÉ o aviso falhar, o turno continua. Derrubar o
+ * atendimento do cliente para reclamar de uma tool extra seria trocar um
+ * problema pequeno por um grande.
+ */
+export async function avisarCapacidadesAusentes(
+  db: pg.Pool,
+  tenantId: string,
+  conversationId: string,
+  detalhe: string,
+  log: Logger,
+): Promise<void> {
+  try {
+    await db.query(
+      `insert into agent_inbox_items (organization_id, kind, severity, title, body, ref_kind, ref_id)
+       select $1, 'capabilities_missing', 'critical', $2, $3, 'conversation', $4
+        where not exists (
+          select 1 from agent_inbox_items
+           where organization_id = $1 and kind = 'capabilities_missing' and status = 'open'
+        )`,
+      [
+        tenantId,
+        'O agente atendeu sem as capacidades que você ligou',
+        'As ferramentas configuradas na tela do agente não puderam ser carregadas neste ' +
+          'atendimento, e ele respondeu ao cliente sem elas. A conversa não foi interrompida. ' +
+          `Motivo técnico: ${detalhe}`,
+        conversationId,
+      ],
+    );
+  } catch (err) {
+    log.warn('aviso de capacidades ausentes não foi gravado', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+    });
+  }
+}
+
+export async function runAgentTurn(
+  deps: InboundTurnDeps,
+  job: JobRow,
+  pool: pg.Pool,
+  ctx: { workerId: string },
+  input: AgentTurnInput,
+): Promise<void> {
+  const tenantId = job.organization_id;
+  const leadId = job.contact_id;
+  if (leadId === null) {
+    throw new Error('job de turno sem contact_id — o CHECK da fila deveria impedir');
+  }
+  const contextKnobs = { historyLimit: deps.knobs.historyLimit, maxTokens: deps.knobs.maxContextTokens };
+  // Contexto do RUN em toda linha de log do turno (F2-16): job_id É o run id.
+  const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
+  runLog.info("sarah latency: worker started", {
+    correlation_id: job.id, conversation_id: input.conversationId,
+    queue_wait_ms: Math.max(0, Date.now() - new Date(job.created_at).getTime()),
+  });
+
+  // AS DUAS CAMADAS QUE CUSTAM DINHEIRO, resolvidas UMA vez por turno.
+  //
+  // Os knobs (`deps.knobs.jailbreak`, `deps.knobs.promiseSemantic`) nascem no boot
+  // do worker e valem para a instalação inteira; a linha em `org_guardrail_layers`
+  // é a preferência de QUEM PAGA a consulta. Sem linha, `camadaLigada` devolve o
+  // padrão do ambiente — aplicar a migration não muda o comportamento de quem já
+  // decidiu no `.env`.
+  //
+  // Lido aqui, e não em cada ponto de uso: os dois consumidores ficam a ~900
+  // linhas de distância um do outro, e duas queries para a mesma pergunta viram,
+  // com o tempo, duas respostas.
+  const camadas = await lerCamadasDaOrg(pool, tenantId);
+
+  // F4-06 (acceptance 2): lead em handoff humano → NO-OP no INÍCIO do turno, antes de
+  // qualquer chamada de modelo/CRM. O bot silenciou (bot_silenced_until='infinity', cache
+  // do force_human do CRM) e só o humano/CRM libera — o agente nunca reassume (regra dura 2).
+  if (await isLeadInHandoff(pool, tenantId, leadId)) {
+    runLog.info('turno pulado — lead em handoff humano (bot silenciado)', { kind: job.kind });
+    return;
+  }
+
+  // Fase 3: stickiness do router — qual agente já atende esta conversa. Leituras
+  // tolerantes a falha (ex.: clone self-host ainda sem a migration 0085 aplicada) —
+  // um erro aqui degrada pro fluxo sem router, nunca derruba o turno (review T5).
+  let sticky: { active_ai_agent_id: string | null; active_intent: string | null } = {
+    active_ai_agent_id: null,
+    active_intent: null,
+  };
+  // Regra 6 do resolver (nunca classifica em follow-up): só busca o sinal em turno
+  // inbound de verdade — um follow-up de dias depois não pode reclassificar sobre a
+  // mensagem antiga que originou a promessa (review T5, finding 1).
+  let routingSignal: string | null = null;
+  try {
+    const { rows: convRows } = await pool.query<{ active_ai_agent_id: string | null; active_intent: string | null }>(
+      'select active_ai_agent_id, active_intent from conversations where organization_id = $1 and id = $2',
+      [tenantId, input.conversationId],
+    );
+    sticky = convRows[0] ?? sticky;
+    if (job.kind === 'inbound_turn') {
+      // O sinal de roteamento (última inbound) ainda não está disponível aqui —
+      // getLeadContext só roda mais abaixo. Leitura direta e barata, só pra alimentar
+      // o classificador. Mesma régua de "última inbound" do resto do turno
+      // (get-lead-context.ts): sent_at (relógio do WhatsApp), não created_at (now() do
+      // insert) — os dois relógios podem divergir (review T5, finding 3).
+      const { rows: sigRows } = await pool.query<{ body: string | null }>(
+        `select body from messages
+         where organization_id = $1 and conversation_id = $2 and direction = 'inbound'
+         order by sent_at desc, id desc limit 1`,
+        [tenantId, input.conversationId],
+      );
+      routingSignal = sigRows[0]?.body ?? null;
+    }
+  } catch (err) {
+    runLog.warn('leitura de sticky/sinal do router falhou — turno segue sem router', {
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+    });
+  }
+
+  // Fase 2B/3: config do agente por PONTEIRO PUBLICADO (tela ai/agents) — lida a
+  // cada turno, zero cache; org/sessão da row do job (fonte confiável). Sem router
+  // ativo pra sessão, o resolver devolve o mesmo fluxo de hoje (outcome 'no_router').
+  // null = sem agente publicado p/ esta sessão → fallback (playbook + settings + env).
+  const routed = await resolveTurnAgent(
+    pool,
+    deps.llmCfg,
+    {
+      tenantId,
+      leadId,
+      jobId: job.id,
+      channelSessionId: input.channelSessionId,
+      conversationId: input.conversationId,
+      signal: routingSignal,
+      stickyAgentId: sticky.active_ai_agent_id,
+      stickyIntent: sticky.active_intent,
+    },
+    { log: runLog },
+  );
+  const agentConfig = routed.config;
+  runLog.info("sarah latency: router and agent resolved", {
+    correlation_id: job.id, conversation_id: input.conversationId,
+    router_id: routed.routerId, agent_id: agentConfig?.agentId ?? null,
+    agent_version_id: agentConfig?.versionId ?? null, model: agentConfig?.model ?? null,
+  });
+  if (agentConfig !== null) {
+    runLog.info('config do agente publicada em uso', {
+      agent_id: agentConfig.agentId,
+      agent_version_id: agentConfig.versionId,
+      model: agentConfig.model,
+      router_outcome: routed.outcome,
+      intent: routed.intentName,
+    });
+  }
+  // Fase 3: grava a decisão de roteamento e a aderência da conversa ao agente.
+  // Fire-and-forget — falha de telemetria nunca derruba a resposta ao lead.
+  if (routed.routerId !== null) {
+    try {
+      if (agentConfig !== null) {
+        await pool.query(
+          `update conversations
+           set active_ai_agent_id = $3, active_intent = $4, active_agent_set_at = now()
+           where organization_id = $1 and id = $2`,
+          [tenantId, input.conversationId, agentConfig.agentId, routed.intentName],
+        );
+      }
+      await pool.query(
+        `insert into ai_router_decisions
+           (organization_id, router_id, conversation_id, intent_name, confidence, agent_id, outcome, job_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [tenantId, routed.routerId, input.conversationId, routed.intentName, routed.confidence, agentConfig?.agentId ?? null, routed.outcome, job.id],
+      );
+    } catch (err) {
+      runLog.warn('decisão do router não gravada', { error: (err instanceof Error ? err.message : String(err)).slice(0, 120) });
+    }
+  }
+  // Knobs por-turno: a versão publicada vence o env; sem ela, env (main.ts).
+  const maxSteps = agentConfig?.maxSteps ?? deps.knobs.maxSteps;
+  // Fallback de modelo das chamadas AUXILIARES (classificadores/compaction/promessa):
+  // knob de env → modelo do agente PUBLICADO na tela → organizations.settings.llm.
+  // Sem isso, self-host que configurou tudo pela tela (que não preenche default_model)
+  // morria no primeiro classificador: "modelo LLM não definido".
+  // A regra de ONDE o classificador auxiliar tira modelo + provider + credencial
+  // mora em `aux-model-args.ts`, fora daqui, para poder ser exercitada por unit:
+  // esta função precisa de banco, job e registry para rodar. Ver o defeito que a
+  // originou (PR #151) no cabeçalho de lá.
+  const argsAux = (configuredModel: string | undefined): AuxModelArgs =>
+    auxModelArgs(configuredModel, agentConfig);
+
+  const turnContextKnobs =
+    agentConfig !== null
+      ? { historyLimit: agentConfig.historyMessageWindow, maxTokens: deps.knobs.maxContextTokens }
+      : contextKnobs;
+
+  // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
+  // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
+  // compliance continua à frente, sempre).
+  const playbook = await loadPlaybook(
+    pool,
+    tenantId,
+    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
+  );
+  // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
+  // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
+  // O CORPO só carrega no match, no sufixo por-lead (mais abaixo). loadSkills resolve os
+  // ponteiros a cada run: trocar/rollback de skill = mover o ponteiro, sem restart.
+  const skills = await loadSkills(pool, tenantId);
+  const skillIndex = renderSkillIndex(skills);
+  // Fase 1 (harness): memória geral da org — prefixo estável, resolvida a cada
+  // turno como o playbook (publicar ⇒ próximo turno vale). composeSystemPrompt já
+  // encaixa playbook + memória + índice de skills no prefixo cacheável.
+  const orgMemory = await loadOrgMemory(pool, tenantId);
+  const systemWithMemory = composeSystemPrompt({
+    playbookPrompt: playbook.prompt,
+    orgMemoryBlock: renderOrgMemory(orgMemory),
+    skillIndex,
+  });
+  // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
+  // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
+  let system =
+    agentConfig !== null && agentConfig.casesEnabled
+      ? `${systemWithMemory}\n\n${CASES_SYSTEM_BLOCK}`
+      : systemWithMemory;
+  const homologation = job.kind === 'inbound_turn' && input.inboundMessageId
+    ? await prepareHomologationJourney(pool, {
+        tenantId,
+        contactId: leadId,
+        conversationId: input.conversationId,
+        messageId: input.inboundMessageId,
+      })
+    : { active: false, startedAt: null, reset: false };
+  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
+    'select slug from organizations where id = $1 limit 1',
+    [tenantId],
+  );
+  const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
+  const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
+  const openingContext = await getLeadContext(
+    pool,
+    deps.crmCfg,
+    { tenantId, leadId, conversationId: input.conversationId },
+    {
+      ...turnContextKnobs,
+      historySince: homologation.active ? homologation.startedAt : null,
+      historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+    },
+  );
+  if (!openingContext.ok) {
+    // Sem contexto não há turno: transiente (CRM fora) OU permanente (lead
+    // sumiu) — ambos re-tentam pela fila e morrem em 'dead' se persistirem.
+    throw new Error(`abertura do turno falhou em get_lead_context (${openingContext.error.code})`);
+  }
+
+  // F4-06 (acceptance 1): detecção DETERMINÍSTICA (regex PT-BR, sem LLM) de pedido explícito
+  // de atendimento humano na última mensagem do lead. Handoff é cidadão de 1ª classe (exigência
+  // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
+  // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
+  const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  const isChopperia = tenantRows[0]?.slug === 'chopperia-do-gordo';
+  const sarahAlreadyIntroduced = isChopperia && hasSarahIntroduced(openingContext.context.messages);
+  const broadPizzaDiscovery = isChopperia && isBroadPizzaDiscoveryRequest(inboundSignal) &&
+    !isExplicitPizzaListRequest(inboundSignal);
+  system = applyChopperiaSalesGuidance(system, tenantRows[0]?.slug ?? null, {
+    hasSarahIntroduced: sarahAlreadyIntroduced,
+    broadPizzaDiscovery,
+  });
+  if (
+    detectHumanHandoffRequest(inboundSignal) ||
+    (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
+  ) {
+    await performHumanHandoff(
+      pool,
+      { tenantId, leadId, conversationId: input.conversationId },
+      { reason: 'requested_human', conversationSummary: buildHandoffSummary(previous), log: runLog },
+    );
+    runLog.info('handoff humano acionado por pedido explícito do lead (detecção determinística)', {
+      kind: job.kind,
+    });
+    return; // bot silencia: sem modelo, sem envio neste turno
+  }
+
+  // F4-07: STOP AMBÍGUO ("para de me mandar isso", "não quero mais receber", "me tira da
+  // lista", ou a palavra-chave STOP/PARAR/SAIR sozinha). Detecção CONSERVADORA — na dúvida
+  // é STOP: o bot silencia JÁ (sem LLM, sem envio) via o MESMO mecanismo durável do handoff
+  // (bot_silenced_until='infinity', que SOBREVIVE à leitura do CRM que sobrescreve o cache
+  // is_opted_out) e escala à inbox para o humano confirmar o opt-out real (is_blocked) no
+  // CRM. Cancela os follow-ups agendados de tabela. Nada disso reverte (regra dura nº 2).
+  if (detectAmbiguousOptOut(latestInboundSignal(openingContext.context.messages))) {
+    await performHumanHandoff(
+      pool,
+      { tenantId, leadId, conversationId: input.conversationId },
+      {
+        reason: 'suspected_optout',
+        conversationSummary: buildHandoffSummary(previous),
+        inboxTitle: 'Suspeita de opt-out — confirmar bloqueio do contato no CRM',
+        log: runLog,
+      },
+    );
+    runLog.info('possível opt-out detectado no inbound — bot silenciado e escalado ao humano', {
+      kind: job.kind,
+    });
+    return; // bot silencia: sem modelo, sem envio neste turno
+  }
+
+  // F3-07: compaction + flush pré-compaction. Quando o histórico cresce além do limiar,
+  // o FLUSH grava as notas duráveis (lead_notes) e a compaction resume a conversa com o
+  // modelo BARATO; o resumo compactado entra no lugar do rolling summary e o transcript
+  // integral é trocado por uma cauda recente sob orçamento (regra de cache 15). O rolling
+  // summary DURÁVEL segue vindo do checkpoint de fechamento; aqui ele só alimenta o prompt.
+  let effectivePrevious = previous;
+  let effectiveContext = openingContext.context;
+  if (!homologation.active && deps.knobs.compaction !== undefined) {
+    const compacted = await maybeCompact(
+      pool,
+      deps.llmCfg,
+      { tenantId, leadId, jobId: job.id },
+      {
+        context: openingContext.context,
+        previousSummary: previous?.rolling_summary ?? '',
+        // A compactação é o QUARTO call site da mesma regra, e o #151 só cobriu
+        // três: ela também pedia o modelo do agente ao provider default da org.
+        // Mesmo 404, mesma morte de turno — só que num caminho que roda quando a
+        // conversa já é longa, ou seja, mais tarde e com menos gente olhando.
+        knobs: { ...deps.knobs.compaction, ...argsAux(deps.knobs.compaction.model) },
+        notesIndexMaxTokens: deps.knobs.notesIndexMaxTokens,
+      },
+      { registry: deps.registry, log: runLog },
+    );
+    if (compacted !== null) {
+      // Só o rolling_summary é sobrescrito (o resumo compactado carrega compromissos/
+      // objeções/estágio/dados pessoais planificados). O `previous` sintético do 1º
+      // turno com histórico importado é local — nunca persistido; o fechamento grava o
+      // checkpoint real.
+      const base: LeadCheckpointRow =
+        previous ??
+        {
+          id: '',
+          seq: '0',
+          organization_id: tenantId,
+          contact_id: leadId,
+          job_id: null,
+          created_at: new Date(),
+          commitments: [],
+          objections: [],
+          next_action: null,
+          rolling_summary: '',
+          // Este `previous` é sintetizado a partir de histórico IMPORTADO — não
+          // houve turno nosso, logo ninguém declarou nada. `null` é o valor
+          // honesto; um objeto vazio afirmaria uma avaliação que não aconteceu.
+          declaracao: null,
+        };
+      effectivePrevious = { ...base, rolling_summary: renderCompactedSummary(compacted) };
+      effectiveContext = {
+        ...openingContext.context,
+        messages: trimTranscriptToBudget(openingContext.context.messages, deps.knobs.compaction.transcriptMaxTokens),
+      };
+    }
+  }
+
+  // Índice da memória durável do lead (F3-05) — headlines dentro do orçamento fixo,
+  // injetado no SUFIXO da abertura (não invalida o prefixo cacheável F2-17). Montado
+  // DEPOIS do flush (F3-07) para que as notas gravadas neste turno já entrem no índice.
+  const notesIndexBlock = homologation.active
+    ? ''
+    : await buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens);
+  // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
+  // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
+  // lead entrou no contexto DESTE turno.
+  {
+    const { rows: noteIdRows } = homologation.active
+      ? { rows: [] as Array<{ id: string }> }
+      : await pool.query<{ id: string }>(
+      'select id from lead_notes where organization_id = $1 and contact_id = $2 order by created_at',
+      [tenantId, leadId],
+    );
+    runLog.info('memória do lead injetada no turno', {
+      checkpoint_seq: effectivePrevious?.seq ?? null,
+      notes_count: noteIdRows.length,
+      note_ids: noteIdRows.map((r) => r.id),
+    });
+  }
+
+  // Seam de canal (F2-25): o envio vai SÓ pela interface ChannelAdapter — o
+  // default WAHA-via-CRM envolve o sink F2-06. Instanciado por job (o pool é
+  // per-job neste codebase); trocar o adapter não muda nada abaixo.
+  // Fase 2B: o envio carrega o ai_agents.id REAL como ator (audit/metadata do
+  // CRM apontam o agente publicado, não um id genérico).
+  const turnCrmCfg =
+    agentConfig !== null ? { ...deps.crmCfg, agentActorId: agentConfig.agentId } : deps.crmCfg;
+  const channel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, turnCrmCfg)))(pool);
+  const clock = deps.clock ?? ((): Date => new Date());
+  // STOP lido no turno (fonte: CRM via get_lead_context) — combinado com o cache
+  // durável leads.is_opted_out no gate 1 da cadeia (F2-13).
+  const optedOutThisTurn = openingContext.context.contact.is_blocked;
+  // LGPD (F4-09): base legal/anonimização do CRM lidas na abertura do turno (fonte confiável,
+  // regra dura nº 1) — o gate LGPD da cadeia veta anonimizado (sempre) e 1º toque de prospecção
+  // sem base legal. Resposta a inbound (isProspecting=false) não dispara o veto de base legal.
+  const lgpd = openingContext.lgpd;
+
+  // F4-07: STOP no CRM detectado no turno → cancela TODOS os follow-ups agendados do lead
+  // (não só o job atual). O stopGate já veta ESTE turno; o cancel garante que nenhum cron
+  // futuro dispare em vão (opt-out irrevogável, regra dura nº 2). Idempotente — reusa o
+  // cancel compartilhado com o handoff (F4-06).
+  if (optedOutThisTurn) {
+    const canceled = await cancelPendingCronsForLead(pool, tenantId, leadId);
+    if (canceled > 0) {
+      runLog.info('opt-out detectado no turno — follow-ups agendados cancelados', { canceled });
+    }
+  }
+
+  // Pedido de foodservice: resolver carrinho e confirmação antes do LLM, e só
+  // confirmar ao cliente após persistência no CRM. A gravação interna usa o
+  // mesmo modelo deskcomm_food que a tela de pedidos e o endpoint de status.
+  if (job.kind === 'inbound_turn' && inboundSignal.trim() !== '') {
+    const bridge = await tryHandleAthosOrderBridge({
+      pool,
+      organizationId: tenantId,
+      contactId: leadId,
+      conversationId: input.conversationId,
+      text: inboundSignal,
+      log: runLog,
+    });
+    if (bridge !== null) {
+      if (shouldRequestChopperiaCatalogConfirmation(tenantRows[0]?.slug ?? null, bridge.outcome.errorCode)) {
+        await openCase(
+          pool,
+          { tenantId, conversationId: input.conversationId, agentId: agentConfig?.agentId ?? null },
+          {
+            title: 'Confirmar sabor solicitado com a equipe',
+            summary: 'O item solicitado não apareceu no catálogo ativo; a Sarah informou que a equipe vai confirmar.',
+            blocker: 'Confirmar disponibilidade do sabor e retornar ao cliente.',
+            contextSnapshot: { reason: 'catalog_item_not_found' },
+            source: 'guardrail_autofallback',
+          },
+        );
+      }
+      const bridgeChannel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, turnCrmCfg)))(pool);
+      const chain = await runBeforeSend({
+        pool,
+        log: runLog,
+        tenantId,
+        leadId,
+        jobId: job.id,
+        channelSessionId: input.channelSessionId,
+        body: bridge.responseText,
+        optedOutThisTurn,
+        crmDailyLimit: null,
+        now: clock(),
+        sleep: deps.sleep,
+        lgpd,
+        send: (finalBody) => bridgeChannel.send({
+          tenantId,
+          leadId,
+          jobId: job.id,
+          seq: 1,
+          conversationId: input.conversationId,
+          body: finalBody,
+        }),
+      });
+      if (chain.status === 'vetoed') return;
+      const outcome = chain.outcome;
+      if (outcome.kind === 'sent' || outcome.kind === 'already_sent') return;
+      if (outcome.kind === 'blocked' || outcome.kind === 'queued') {
+        await applySendOutcome(
+          pool,
+          outcome.kind === 'queued'
+            ? {
+                kind: 'queued',
+                idempotencyKey: outcome.idempotencyKey,
+                crmMessageId: outcome.messageId,
+              }
+            : outcome,
+          { jobId: job.id, workerId: ctx.workerId, tenantId, leadId },
+          { queuedRetryDelayMs: deps.knobs.queuedRetryDelayMs },
+        );
+        throw new JobSettledError('foodservice bridge encerrou o job na disposição do canal');
+      }
+      throw new Error(`foodservice bridge: envio ${outcome.kind}`);
+    }
+  }
+
+  // Estado do RUN — vive só neste closure (isolamento por construção, acc 3).
+  let seq = 0;
+  // F3-11: estágio que o MODELO confirmou via update_lead_state neste turno (a máquina
+  // F2-10 é a única porta). Comparado com a sugestão do classificador no fim → divergência.
+  let confirmedStage: LeadStage | null = null;
+  // F4-04: a tabela de promessa versionada do tenant (F4-01), carregada uma vez para
+  // correlacionar tentativa de promessa fora de tabela com o sinal de jailbreak — a
+  // detecção NÃO depende do gate estar na cadeia default (a ordem final é da F4-08).
+  const promiseTable = (await loadPromiseTable(pool, tenantId))?.table ?? null;
+  // Gate 5 da cadeia (F4-02/F4-08): closure do classificador semântico com tenant/lead/job da
+  // ROW do job fechados dentro (regra dura nº 1) — resolvido pelo seam agnóstico. undefined =
+  // camada off (gate no-op). CUSTO: uma chamada de modelo POR ENVIO quando ligada.
+  const semanticClassifier =
+    camadaLigada(camadas.promessa_semantica, deps.knobs.promiseSemantic?.enabled === true)
+      ? (candidate: string) =>
+          classifyPromise(
+            pool,
+            deps.llmCfg,
+            { tenantId, leadId, jobId: job.id },
+            {
+              candidate,
+              ...argsAux(deps.knobs.promiseSemantic?.model),
+            },
+            { ...(deps.registry !== undefined ? { registry: deps.registry } : {}), log: runLog },
+          )
+      : undefined;
+  let outOfTablePromiseAttempted = false;
+  // Spec 15 (Wave 4 lê este flag): true quando open_human_case abriu um caso NESTE
+  // turno — aqui só declara e seta; o consumo (ex.: guardrail de promessa) é da Wave 4.
+  let openedCaseThisTurn = false;
+  // Wave 4 — contador do fail-safe do guardrail anti-alucinação (case_promise_without_case):
+  // 1º veto no turno é erro-de-ensino (o modelo re-tenta); persistir uma 2ª vez aciona o
+  // auto-abre-caso (ver send_message.execute). Por turno (closure), nunca cross-turno.
+  let casePromiseVetoCount = 0;
+  // Contador do fail-safe do gate de vazamento de vocabulário interno
+  // (`internal_vocabulary_leak`): 1º veto no turno ensina o modelo a reescrever; persistir
+  // solta o envio com registro. Por turno (closure), nunca cross-turno.
+  let internalVocabularyVetoCount = 0;
+  const outcomes: ChannelSendResult[] = [];
+  // Citações acumuladas por buscas de conhecimento DESTE turno — anexadas à
+  // próxima outbound enviada (shape de lib/ai/citations/types, que a UI já lê).
+  let pendingCitations: ReturnType<typeof citationsFromHits> = [];
+  let runError: Error | null = null;
+  const noteRunError = (err: Error): void => {
+    runError ??= err;
+  };
+
+  // Guideline-matching if-then (F3-09): o SINAL do turno (última mensagem inbound) decide
+  // quais skills disparam. Corpos casados vão no SUFIXO da abertura (situacional, por-lead —
+  // depois do prefixo cacheável); situação neutra ⇒ nenhum corpo (economia de tokens). Os
+  // near-misses (probe sem hard-match) viram candidatos ao golden set, gravados por fs em
+  // runtime (não a tool Write) — só se o dir estiver configurado. Calculado AQUI, ANTES de
+  // montar rawTools (Fase 2): o gate de read_skill_reference precisa do resultado do match
+  // para decidir se a tool entra no turno (mesmo padrão de gate de search_knowledge/
+  // request_human_handoff, feito antes do wrapToolsWithBreaker).
+  const skillSignal = latestInboundSignal(effectiveContext.messages);
+  const skillMatch = matchSkills(skills, skillSignal);
+  const matchedSkillsBlock = renderMatchedSkillBodies(skillMatch.matched);
+  if (deps.knobs.goldenCandidatesDir !== undefined) {
+    await recordSkillMissCandidates(
+      deps.knobs.goldenCandidatesDir,
+      { tenantId, leadId, jobId: job.id, signal: skillSignal, candidates: skillMatch.missCandidates },
+      runLog,
+    );
+  }
+  // Fase 2: telemetria de ativação de skill (hard match + near-miss probe).
+  try {
+    const rows: Array<[string, string | null, string]> = [
+      ...skillMatch.matched.map((s) => [s.name, s.versionId, 'hard'] as [string, string | null, string]),
+      ...skillMatch.missCandidates.map((m) => [m.skill, null, 'probe'] as [string, string | null, string]),
+    ];
+    if (rows.length > 0) {
+      const values: string[] = [];
+      const params: unknown[] = [];
+      rows.forEach(([name, verId, trig], i) => {
+        const b = i * 5;
+        values.push(`($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5})`);
+        params.push(tenantId, name, verId, trig, job.id);
+      });
+      await pool.query(
+        `insert into skill_activations (organization_id, skill_name, skill_version_id, trigger, job_id) values ${values.join(',')}`,
+        params,
+      );
+    }
+  } catch (err) {
+    runLog.warn('skill_activations não gravadas', { error: (err instanceof Error ? err.message : String(err)).slice(0, 120) });
+  }
+
+  /**
+   * Os ids de catálogo que de fato ENTRARAM neste turno — não os que a tela
+   * marcou. A diferença importa: quando a montagem falha, o turno segue sem elas,
+   * e é o turno REAL que decide se a projeção arma. Ler a config aqui faria a
+   * projeção ficar desligada num turno que, por acidente, não recebeu ferramenta
+   * nenhuma — justo o turno em que ela é gratuita.
+   *
+   * Declarado ANTES de `rawTools` de propósito: o `execute` de `get_lead_context`
+   * fecha sobre ele e o lê no momento da CHAMADA, quando as ferramentas de
+   * catálogo já foram montadas (o `push` acontece bem abaixo, antes do loop do
+   * modelo). Deixá-lo declarado depois funcionaria, mas esconderia a ordem de que
+   * a correção depende.
+   */
+  const mcpToolIdsDoTurno: string[] = [];
+
+  const rawTools: ToolSet = {
+    get_lead_context: tool({
+      ...AGENT_TOOL_DEFS.get_lead_context,
+      execute: async (): Promise<
+        | LeadContextResult
+        // A variante PROJETADA é um tipo próprio, não um `LeadContext` disfarçado
+        // por cast: são payloads diferentes, e um `as` aqui faria o compilador
+        // parar de vigiar exatamente a fronteira que este código existe para
+        // manter. Note que `lgpd` não viaja nela — base legal e anonimização são
+        // dado de conformidade que o runtime usa nos gates, e que o modelo nunca
+        // precisou ler (no caminho não-projetado ele já ia junto; aqui para).
+        | { ok: true; context: ContextoProjetado; tokenCount: number }
+        | { ok: false; error: { code: string; message: string } }
+      > => {
+        try {
+          const releitura = await getLeadContext(
+            pool,
+            deps.crmCfg,
+            { tenantId, leadId, conversationId: input.conversationId },
+            {
+              ...turnContextKnobs,
+              historySince: homologation.active ? homologation.startedAt : null,
+              historyStartMessageId: homologation.active ? input.inboundMessageId ?? null : null,
+            },
+          );
+          // Sem esta linha a projeção da abertura seria decorativa: bastaria o
+          // modelo chamar esta ferramenta para receber o contexto CRU de volta,
+          // com `lead_id`, `conversation_id` e caminho de mídia. A releitura é a
+          // mesma superfície da abertura e tem de obedecer à mesma regra —
+          // proteger só a porta da frente é não ter protegido.
+          if (releitura.ok && turnoProjeta(mcpToolIdsDoTurno)) {
+            return {
+              ok: true,
+              context: projetarContexto(releitura.context),
+              tokenCount: releitura.tokenCount,
+            };
+          }
+          return releitura;
+        } catch (err) {
+          // bug de programação: ensina o modelo a encerrar E derruba o job no fim
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao ler o contexto — encerre o turno agora.' },
+          };
+        }
+      },
+    }),
+    send_template: tool({
+      ...AGENT_TOOL_DEFS.send_template,
+      execute: async ({ template_name, language, values }) => {
+        // O texto RENDERIZADO vai como `body` da cadeia: os gates de promessa,
+        // spinning e disclosure avaliam exatamente o que o contato vai ler. Sem
+        // isso, "usar template" seria a forma de escapar dos guardrails de conteúdo.
+        const { rows } = await pool.query<{
+          components: unknown;
+          parameter_format: string;
+          status: string;
+        }>(
+          `select components, parameter_format, status from meta_templates
+            where organization_id = $1 and name = $2 and language = $3`,
+          [tenantId, template_name, language],
+        );
+        const linha = rows[0];
+        if (linha === undefined) {
+          return {
+            ok: false,
+            error: {
+              code: 'template_desconhecido',
+              message:
+                `não existe template "${template_name}" em ${language} nesta conta. ` +
+                'Encerre o turno; um humano precisa configurá-lo.',
+            },
+          };
+        }
+        // "Existe" não é "pode ser disparado". A regra vive em template-binding.ts e
+        // o caminho HUMANO já a respeitava (recusa `not_approved` no menu do composer);
+        // este caminho não a consultava — e é o que age SEM humano olhando. Um template
+        // PENDING ou REJECTED iria à Graph API, voltaria erro genérico, e o modelo
+        // trataria como falha de infraestrutura em vez de configuração pendente.
+        //
+        // Erro SEPARADO de `template_desconhecido` de propósito: as duas causas pedem
+        // ações humanas diferentes — criar o template, ou esperar/consertar a análise
+        // da Meta. Colapsá-las manda o operador procurar no lugar errado.
+        if (!isStatusSendable(linha.status)) {
+          return {
+            ok: false,
+            error: {
+              code: 'template_nao_aprovado',
+              message:
+                `o template "${template_name}" existe mas está ${linha.status} na Meta — ` +
+                'só um template APPROVED pode ser disparado. Encerre o turno; ' +
+                'um humano precisa resolver a aprovação.',
+            },
+          };
+        }
+
+        const rendered = renderTemplateBody(linha.components, values, {
+          name: template_name,
+          language,
+          parameterFormat: linha.parameter_format,
+        });
+
+        const chain = await runBeforeSend({
+          pool,
+          log: runLog,
+          tenantId,
+          leadId,
+          jobId: job.id,
+          channelSessionId: input.channelSessionId,
+          body: rendered,
+          // Só ESTE gate muda; stop, LGPD e pacing continuam valendo integralmente.
+          isTemplate: true,
+          optedOutThisTurn,
+          crmDailyLimit: null,
+          now: clock(),
+          sleep: deps.sleep,
+          lgpd,
+          send: (finalBody: string) => {
+            seq += 1;
+            return channel.send({
+              tenantId,
+              leadId,
+              jobId: job.id,
+              seq,
+              conversationId: input.conversationId,
+              body: finalBody,
+              template: { name: template_name, language, values },
+            });
+          },
+        });
+
+        if (chain.status === 'vetoed') {
+          return { ok: false, error: { code: chain.code, message: chain.message } };
+        }
+        const outcome = chain.outcome;
+        outcomes.push(outcome);
+        if (outcome.kind === 'sent' || outcome.kind === 'already_sent') {
+          return {
+            ok: true,
+            status: 'enviada',
+            message_id: outcome.messageId,
+            // Explícito: sem isso o modelo tende a emendar texto livre depois do
+            // template — que a janela fechada recusaria.
+            message: 'template enviado. Não escreva mais nada neste turno.',
+          };
+        }
+        return { ok: true, status: 'aceita_aguardando_canal' };
+      },
+    }),
+    search_knowledge: tool({
+      ...AGENT_TOOL_DEFS.search_knowledge,
+      execute: async ({ query }) => {
+        if (agentConfig?.activeKbVersionId == null) {
+          return {
+            ok: false,
+            error: { code: 'no_knowledge_base', message: 'este agente não tem base de conhecimento ativa — siga sem ela.' },
+          };
+        }
+        const out = await searchKnowledge(pool, {
+          organizationId: tenantId,
+          kbVersionId: agentConfig.activeKbVersionId,
+          query,
+          topK: tenantRows[0]?.slug === 'chopperia-do-gordo'
+            ? Math.min(agentConfig.ragTopK, 3)
+            : agentConfig.ragTopK,
+          threshold: agentConfig.ragSimilarityThreshold,
+          jobId: job.id,
+        }, { log: runLog });
+        if (out.ok && out.results.length > 0) {
+          // As citações são montadas AQUI, pelo código, a partir do resultado
+          // cru — é por isso que os ids podem sair do que vai ao modelo sem
+          // perder nada: quem precisa deles é esta linha, não o modelo.
+          pendingCitations = citationsFromHits(out.results);
+        }
+        // `chunk_id` e `knowledge_source_id` viajavam CRUS para o modelo em toda
+        // busca com RAG — dois UUIDs por resultado, sem uso nenhum do lado dele
+        // (nenhuma ferramenta os aceita como argumento). UUID cru na resposta ao
+        // cliente foi MEDIDO nesta base; esta era uma fonte silenciosa dele.
+        return turnoProjeta(mcpToolIdsDoTurno) ? projetarRetornoDeTool(out) : out;
+      },
+    }),
+    send_message: tool({
+      ...AGENT_TOOL_DEFS.send_message,
+      execute: async ({ body }) => {
+        const bodyWithoutRepeatedIntro = suppressRepeatedSarahIntroduction(body, sarahAlreadyIntroduced);
+        if (bodyWithoutRepeatedIntro === '') {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_repeated_introduction',
+              message: 'Você já se apresentou nesta conversa. Reescreva sem repetir seu nome ou apresentação e mantenha a resposta ao cliente.',
+            },
+          };
+        }
+        if (isChopperia && hasMultipleQuestions(bodyWithoutRepeatedIntro)) {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_multiple_questions',
+              message: 'Faça somente uma pergunta curta sobre um assunto nesta mensagem. Escolha o próximo dado a descobrir e deixe os demais para os próximos turnos.',
+            },
+          };
+        }
+        if (broadPizzaDiscovery && isPizzaCatalogDump(bodyWithoutRepeatedIntro)) {
+          return {
+            ok: false,
+            error: {
+              code: 'sarah_pizza_discovery_listing',
+              message: 'Esta pessoa fez uma pergunta ampla sobre pizzas, não pediu uma lista. Remova os nomes dos produtos e faça apenas uma pergunta para descobrir a preferência.',
+            },
+          };
+        }
+        // F4-04: sinaliza (independente do gate F4-01/F4-08) se ESTA candidata é uma
+        // promessa fora de tabela — usado só para correlacionar com o jailbreak no fim do
+        // turno. A detecção é determinística (decidePromise); sem tabela do tenant = no-op.
+        if (promiseTable !== null && !decidePromise({ candidate: bodyWithoutRepeatedIntro, table: promiseTable }).allow) {
+          outOfTablePromiseAttempted = true;
+        }
+        // Cadeia de guardrails (F2-13): stop/opt-out → anti-ban → spinning rodam
+        // AQUI, entre a decisão do modelo e o adapter. Se um gate veta, o
+        // channel.send NÃO acontece e a razão volta ao modelo como erro instrutivo;
+        // seq só avança quando o envio é de fato tentado (gate veto não gasta seq
+        // — preserva o alinhamento (job_id, seq) do ledger F2-06 entre re-runs).
+        try {
+          // Wave 4 (spec 15 §10.2): estado de caso lido FRESCO a cada tentativa de envio
+          // (pode ter mudado dentro deste MESMO turno via open_human_case, chamado antes
+          // deste send_message). casesEnabled false (tela não habilita) → sempre false,
+          // sem query — o casePromiseGate já é no-op nesse caso de qualquer forma.
+          const hasOpenCase =
+            agentConfig?.casesEnabled === true
+              ? await hasOpenCaseForContact(pool, tenantId, input.conversationId)
+              : false;
+          // Args reusados EXATAMENTE (mesmo objeto) no re-run do fail-safe abaixo — só
+          // hasOpenCase/openedCaseThisTurn mudam depois do auto-abre-caso.
+          const beforeSendArgs = {
+            pool,
+            log: runLog,
+            tenantId,
+            leadId,
+            jobId: job.id,
+            channelSessionId: input.channelSessionId,
+            body: bodyWithoutRepeatedIntro,
+            optedOutThisTurn,
+            // ponytail: channel_sessions.daily_message_limit do CRM ainda não é lido
+            // no runtime — null cai nos degraus de warm-up (conservadores). Injetar
+            // aqui quando o drain expuser o limite da sessão.
+            crmDailyLimit: null,
+            now: clock(),
+            sleep: deps.sleep,
+            lgpd,
+            casesEnabled: agentConfig?.casesEnabled ?? false,
+            hasOpenCase,
+            openedCaseThisTurn,
+            // A rede contra vazamento de vocabulário interno arma AQUI e só aqui: este é
+            // o único corpo escrito pelo MODELO, e o único caminho em que o veto vira
+            // erro instrutivo que ele pode consertar no turno seguinte. O `send_template`
+            // (mais acima) fica desarmado de propósito — o texto lá é do humano e já
+            // aprovado pela Meta; vetá-lo devolveria ao modelo a culpa por uma frase que
+            // não é dele, e a única saída seria o silêncio. O follow-up determinístico
+            // idem (ver GateContext.internalVocabularyEnforced).
+            enforceInternalVocabulary: true,
+            ...(deps.knobs.disclosureMode !== undefined ? { disclosureMode: deps.knobs.disclosureMode } : {}),
+            // Gate 5 (F4-02): classificador semântico roteado pelo MESMO seam agnóstico (budget
+            // da org checado nele). Closure com tenant/lead/job da ROW fechados — nunca do payload.
+            ...(semanticClassifier !== undefined ? { classifyPromiseSemantic: semanticClassifier } : {}),
+            // `finalBody` = corpo após a cadeia (o disclosureGate F4-05 pode prependar o
+            // disclosure via inject); é ELE que vai ao canal, não o `body` capturado da tool.
+            send: (finalBody: string) =>
+              sendInBubbles(finalBody, {
+                enabled: agentConfig?.splitMessages ?? false,
+                maxChars: agentConfig?.splitMaxChars ?? 600,
+                sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+                jitter: () => 1200 + Math.floor(Math.random() * 800), // piso no throttle anti-ban (1.2s) — bolhas são mensagens físicas
+                send: (bubble): Promise<ChannelSendResult> => {
+                  seq += 1;
+                  return channel.send({
+                    tenantId,
+                    leadId,
+                    jobId: job.id,
+                    seq,
+                    conversationId: input.conversationId,
+                    body: bubble,
+                  });
+                },
+              }),
+          };
+          let chain = await runBeforeSend(beforeSendArgs);
+          if (chain.status === 'vetoed' && chain.code === 'case_promise_without_case') {
+            // Wave 4 — fail-safe da invariante sagrada: o lead NUNCA recebe promessa-de-
+            // humano sem caso aberto. 1ª vez no turno: erro-de-ensino (o modelo re-tenta —
+            // abre o caso OU reformula sem prometer humano). Persistiu (2ª vez): o SISTEMA
+            // abre um caso mínimo e libera o envio — nunca deixa a promessa passar sem caso.
+            casePromiseVetoCount += 1;
+            if (casePromiseVetoCount < 2) {
+              return { ok: false, error: { code: chain.code, message: chain.message } };
+            }
+            const auto = await openCase(
+              pool,
+              { tenantId, conversationId: input.conversationId, agentId: agentConfig?.agentId ?? null },
+              {
+                title: 'Atendimento que precisa de um humano',
+                summary: body, // a mensagem-promessa que a IA tentou enviar
+                blocker:
+                  'Aberto automaticamente: a IA prometeu envolver um humano e não abriu o caso (fail-safe do guardrail).',
+                source: 'guardrail_autofallback',
+                contextSnapshot: buildCaseContextSnapshot(),
+              },
+            );
+            if (!auto.ok) {
+              // openCase falhou (ex.: já existe outro caso aberto por corrida) — NÃO envie
+              // prometendo humano sem caso; mantém a invariante com o erro de ensino original.
+              return { ok: false, error: { code: chain.code, message: chain.message } };
+            }
+            openedCaseThisTurn = true;
+            // Re-roda a cadeia INTEIRA agora que há caso aberto — o send real acontece
+            // DENTRO do runBeforeSend (via args.send); nunca chamamos o canal por fora
+            // (perderia pacing/lgpd/stop). ponytail: re-roda a cadeia inteira no fail-safe
+            // (raro) — pode reaplicar 1 espera de pacing; aceitável pelo caminho ser
+            // excepcional.
+            chain = await runBeforeSend({ ...beforeSendArgs, hasOpenCase: true, openedCaseThisTurn: true });
+          }
+          if (chain.status === 'vetoed' && chain.code === 'internal_vocabulary_leak') {
+            // Fail-safe do gate de vazamento — O CLIENTE NUNCA FICA SEM RESPOSTA.
+            //
+            // Este gate é REDE, não invariante sagrada (ao contrário do case_promise, cuja
+            // 2ª camada ABRE o caso antes de liberar). Aqui não há o que o sistema possa
+            // fazer no lugar do modelo: ou ele reescreve, ou a escolha é entre uma frase
+            // com um termo técnico e o silêncio. Silêncio é pior — some com o atendimento
+            // sem sintoma, que é o oposto do invariante 4 do sistema vivo. Então: 1º veto
+            // ensina (o modelo re-tenta); persistiu, o envio sai DESARMANDO só este gate —
+            // todos os outros continuam valendo, porque o re-run passa pela cadeia inteira.
+            //
+            // O veto da 1ª tentativa já virou linha em `before_send_traces` (com a
+            // categoria do vazamento) e atividade na timeline: a liberação não apaga a
+            // medição, que é o produto deste gate.
+            internalVocabularyVetoCount += 1;
+            if (internalVocabularyVetoCount < MAX_VETOS_DE_VOCABULARIO_INTERNO) {
+              return { ok: false, error: { code: chain.code, message: chain.message } };
+            }
+            runLog.warn('fail-safe do gate de vocabulário interno: envio liberado após vetos seguidos', {
+              vetos: internalVocabularyVetoCount,
+            });
+            // `openedCaseThisTurn` vai pelo valor VIVO (o fail-safe de casos acima pode
+            // tê-lo mudado); reusar o do objeto capturado re-vetaria no case_promise.
+            chain = await runBeforeSend({
+              ...beforeSendArgs,
+              openedCaseThisTurn,
+              hasOpenCase: hasOpenCase || openedCaseThisTurn,
+              enforceInternalVocabulary: false,
+            });
+          }
+          if (chain.status === 'vetoed') {
+            // Erro de ENSINO pt-br (mesmo shape de get_lead_context/breaker): o
+            // modelo o vê no turno seguinte. NÃO é exceção — não derruba o run.
+            return { ok: false, error: { code: chain.code, message: chain.message } };
+          }
+          const outcome = chain.outcome;
+          outcomes.push(outcome);
+          if (outcome.kind === 'sent' && pendingCitations.length > 0) {
+            try {
+              await pool.query(
+                `update messages
+                 set metadata = coalesce(metadata, '{}'::jsonb)
+                   || jsonb_build_object('citations', $3::jsonb, 'ai_generated', true)
+                 where organization_id = $1 and id = $2`,
+                [tenantId, outcome.messageId, JSON.stringify(pendingCitations)],
+              );
+            } catch (err) {
+              // citação é enriquecimento, não invariante — falha só loga.
+              runLog.warn('citações não anexadas à outbound', {
+                message_id: outcome.messageId,
+                error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+              });
+            }
+            pendingCitations = [];
+          }
+          switch (outcome.kind) {
+            case 'sent':
+            case 'already_sent':
+              return { ok: true, status: 'enviada', message_id: outcome.messageId };
+            case 'queued':
+              return {
+                ok: true,
+                status: 'aceita_aguardando_canal',
+                message:
+                  'o canal aceitou a mensagem e vai enviá-la quando a sessão voltar — não reenvie.',
+              };
+            case 'blocked':
+              return {
+                ok: false,
+                error: {
+                  code: 'contato_bloqueado',
+                  message:
+                    'o contato optou por não receber mensagens (bloqueio irrevogável) — não envie mais nada e encerre o turno.',
+                },
+              };
+            case 'failed':
+              return {
+                ok: false,
+                error: {
+                  code: 'envio_falhou',
+                  message: 'o canal falhou ao enviar — não tente de novo neste turno; o sistema fará retry.',
+                },
+              };
+            case 'unavailable':
+              // transiente (transporte/tool do canal): ensina o modelo a parar; o
+              // job re-tenta com a MESMA idempotency_key (ledger ficou 'requested').
+              noteRunError(new Error(`canal indisponível no envio (${outcome.reason}) — job re-tentado pela fila`));
+              return {
+                ok: false,
+                error: {
+                  code: 'envio_indisponivel',
+                  message: 'não consegui enviar agora (canal indisponível) — encerre o turno; o sistema re-tentará.',
+                },
+              };
+          }
+        } catch (err) {
+          // bug de programação no adapter: ensina o modelo a encerrar E derruba o job.
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno no envio — encerre o turno agora.' },
+          };
+        }
+      },
+    }),
+    update_lead_state: tool({
+      ...AGENT_TOOL_DEFS.update_lead_state,
+      execute: async (raw) => {
+        try {
+          const update = await applyLeadStateUpdate(pool, { tenantId, leadId, jobId: job.id }, raw);
+          if (!update.ok) {
+            return update; // erro de ensino (payload fora da whitelist / transição inválida)
+          }
+          if (update.transition !== null) {
+            // Espelho no CRM. Falha NUNCA reverte o harness (fonte da verdade do
+            // funil) nem falha o job: humano resolve via inbox_items. Os motivos
+            // de MIRROR_WARN_ONLY (tenant sem mapa; humano moveu o card antes) são
+            // só warn — estado legítimo do produto não é incidente.
+            const mirror = await mirrorLeadStageToCrm(pool, deps.crmCfg, {
+              tenantId,
+              leadId,
+              toStage: update.transition.to,
+              ...(update.transition.reason !== undefined ? { reason: update.transition.reason } : {}),
+            });
+            if (!mirror.ok) {
+              runLog.warn('espelho de stage no CRM falhou — harness mantido', {
+                to_stage: update.transition.to,
+                reason: mirror.reason,
+              });
+              if (mirror.reason === 'fora_do_escopo') {
+                // Aviso PRÓPRIO, e não o de falha: nada quebrou — a regra
+                // funcionou. Dizer "falhou" aqui mandaria o dono procurar um
+                // defeito que não existe, e "reconcilie manualmente" seria
+                // instrução errada: ele não deve mover o card, deve decidir se
+                // libera o funil para este assistente.
+                await insertInboxItem(pool, tenantId, {
+                  kind: 'other',
+                  title: 'O assistente quis organizar um negócio de um funil que não é dele',
+                  body:
+                    `O assistente concluiu que este negócio deveria ir para "${update.transition.to}", ` +
+                    `mas ele não cuida do funil onde o negócio está (${mirror.detail}). ` +
+                    `Ninguém mexeu no card. Se ele deveria cuidar desse funil, marque isso na ` +
+                    `configuração do assistente; se não, não há nada a fazer.`,
+                  refKind: 'lead',
+                  refId: leadId,
+                });
+              } else if (!MIRROR_WARN_ONLY.has(mirror.reason)) {
+                await insertInboxItem(pool, tenantId, {
+                  kind: 'other',
+                  title: 'Espelho de stage no CRM falhou — funil possivelmente inconsistente',
+                  body: `lead_state avançou para "${update.transition.to}" no harness, mas crm_move_lead_stage falhou (${mirror.reason}: ${mirror.detail}). Reconcilie o stage no CRM manualmente.`,
+                  refKind: 'lead',
+                  refId: leadId,
+                });
+              }
+            }
+          }
+          // F3-11: o estágio que o modelo confirmou (a máquina F2-10 gravou) — base da
+          // comparação com a sugestão do classificador no fechamento do run.
+          confirmedStage = update.state.stage;
+          return { ok: true, status: 'estado_atualizado', stage: update.state.stage, message: update.message };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: {
+              code: 'internal_error',
+              message: 'erro interno ao atualizar o estado do lead — encerre o turno agora.',
+            },
+          };
+        }
+      },
+    }),
+    // F3-05: memória durável por lead. save_lead_note é MUTANTE (fora de
+    // READ_ONLY_TOOLS); tenant/lead vêm da ROW do job (closure), nunca do payload.
+    // Hard cap do índice imposto AQUI na escrita (applySaveLeadNote) — estouro vira
+    // ensino pedindo consolidação, sem gravar (padrão Hermes).
+    save_lead_note: tool({
+      ...AGENT_TOOL_DEFS.save_lead_note,
+      execute: async (raw) => {
+        try {
+          const res = await applySaveLeadNote(
+            pool,
+            { tenantId, leadId },
+            { budgetTokens: deps.knobs.notesIndexMaxTokens },
+            raw,
+          );
+          if (!res.ok) {
+            return res; // ensino (payload fora da whitelist / orçamento do índice estourado)
+          }
+          return { ok: true, status: 'nota_salva', superseded: res.superseded, message: res.message };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao salvar a nota — encerre o turno agora.' },
+          };
+        }
+      },
+    }),
+    // get_lead_note é READ-ONLY: relê o corpo de UMA nota do lead pelo id (sob demanda —
+    // o índice só traz headline). Escopado por (tenant, lead) do closure.
+    get_lead_note: tool({
+      ...AGENT_TOOL_DEFS.get_lead_note,
+      execute: async ({ note_id }) => {
+        try {
+          const noteId = note_id.trim();
+          const body = noteId === '' ? null : await getLeadNoteBody(pool, tenantId, leadId, noteId);
+          if (body === null) {
+            return {
+              ok: false,
+              error: {
+                code: 'note_not_found',
+                message: 'não há nota com esse id na memória deste lead — confira o id no índice de memória.',
+              },
+            };
+          }
+          return { ok: true, note_id: noteId, body };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao ler a nota — encerre o turno agora.' },
+          };
+        }
+      },
+    }),
+    // F4-06: handoff humano acionado pelo PRÓPRIO modelo (cidadão de 1ª classe). MUTANTE
+    // (seta force_human no CRM + cancela crons + inbox), fora de READ_ONLY_TOOLS. tenant/
+    // lead/conversation vêm da ROW do job (closure), nunca do payload do modelo.
+    request_human_handoff: tool({
+      ...AGENT_TOOL_DEFS.request_human_handoff,
+      execute: async (raw) => {
+        try {
+          const res = await applyRequestHumanHandoff(
+            pool,
+            { tenantId, leadId, conversationId: input.conversationId },
+            { conversationSummary: buildHandoffSummary(previous), log: runLog },
+            raw,
+          );
+          if (!res.ok) return res; // erro de ensino (payload fora da whitelist)
+          return { ok: true, status: res.status, message: res.message };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao acionar o handoff humano — encerre o turno agora.' },
+          };
+        }
+      },
+    }),
+  };
+
+  // F3-02: a tool de agendamento (schedule_followup) só entra quando sua janela
+  // está configurada — main.ts sempre a preenche pelos knobs do env; tenant/lead
+  // vêm da ROW do job (closure), nunca do payload do modelo. É MUTANTE (cria
+  // cron_job), por isso fica fora de READ_ONLY_TOOLS.
+  const followupKnobs = deps.knobs.followup;
+  if (followupKnobs !== undefined) {
+    rawTools.schedule_followup = tool({
+      ...AGENT_TOOL_DEFS.schedule_followup,
+      execute: async (raw) => {
+        try {
+          // agentId vai junto para a atividade da timeline nascer com AUTORIA: sem
+          // ele a linha entra como "Sistema" e o humano não sabe qual agente
+          // prometeu voltar — numa org com três agentes isso não responde nada.
+          const res = await applyScheduleFollowup(
+            pool,
+            { clock, knobs: followupKnobs },
+            { tenantId, leadId, agentId: agentConfig?.agentId ?? null },
+            raw,
+          );
+          if (!res.ok) {
+            return res; // erro de ensino (payload / data no passado / fora da janela)
+          }
+          return { ok: true, status: 'agendado', agendado_para: res.promisedAt.toISOString(), message: res.message };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao agendar o retorno — encerre o turno agora.' },
+          };
+        }
+      },
+    });
+  }
+
+  // Fase 2 (Task 6): read_skill_reference só entra quando alguma skill CASADA neste
+  // turno carrega references no manifesto (Task 3) — sem isso oferecer a tool seria
+  // ruído. Read-only (tool-breaker.ts); tenant/matched skills vêm do closure
+  // (skillMatch, calculado acima), nunca do payload do modelo.
+  if (skillMatch.matched.some((s) => skillHasReferences(s))) {
+    rawTools.read_skill_reference = tool({
+      ...AGENT_TOOL_DEFS.read_skill_reference,
+      execute: async ({ skill_name, ref_path }) => {
+        try {
+          return await readSkillReference(
+            { admin: deps.crmCfg.supabase },
+            { organizationId: tenantId, matchedSkills: skillMatch.matched, skillName: skill_name, refPath: ref_path },
+          );
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao ler a reference da skill — encerre o turno agora.' },
+          };
+        }
+      },
+    });
+  }
+
+  // Fase 2B: a tela pode DESLIGAR a tool de handoff do modelo (a detecção
+  // determinística de pedido de humano continua ativa — guardrail nunca sai).
+  if (agentConfig !== null && !agentConfig.handoffToolEnabled) {
+    delete rawTools.request_human_handoff;
+  }
+
+  // Spec 15: snapshot mínimo do contexto disponível pro humano que for atender o
+  // caso — campo de CONVENIÊNCIA pra UI, não load-bearing (nada aqui é relido pelo
+  // agente). ponytail: snapshot mínimo; enriquecer se a UI precisar de mais.
+  const buildCaseContextSnapshot = (): Record<string, unknown> => ({
+    contact_name: effectiveContext.contact.name,
+    last_messages: effectiveContext.messages.slice(-5).map((m) => ({ direction: m.direction, body: m.body })),
+  });
+
+  // Spec 15 (Wave 3a): tools de caso humano (open_human_case/provide_case_update) só
+  // entram quando a tela habilita (cases_enabled) — mesmo padrão do handoff acima.
+  // Ids do closure (row do job), nunca do payload; payload inválido é erro de ENSINO
+  // ({ok:false}), exceção real vira internal_error (mesma disciplina dos irmãos).
+  if (agentConfig !== null && agentConfig.casesEnabled) {
+    rawTools.open_human_case = tool({
+      ...AGENT_TOOL_DEFS.open_human_case,
+      execute: async (raw) => {
+        const parsed = openHumanCaseInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          return {
+            ok: false,
+            error: {
+              code: 'invalid_payload',
+              message: 'campos do caso inválidos — informe title, summary e blocker (texto).',
+            },
+          };
+        }
+        try {
+          const res = await openCase(
+            pool,
+            { tenantId, conversationId: input.conversationId, agentId: agentConfig.agentId },
+            { ...parsed.data, contextSnapshot: buildCaseContextSnapshot() },
+          );
+          if (!res.ok) return res;
+          openedCaseThisTurn = true;
+          // ACH-03: a expectativa vai junto com a confirmação. Medido num turno
+          // real: o agente abria o caso e prometia ao cliente que "alguém entra
+          // em contato" sem nunca ter olhado se havia alguém — a capacidade de
+          // consultar existia, estava ligada e montada no turno, e ele não a
+          // usou. Capacidade que depende de o modelo lembrar não existe metade
+          // das vezes; esta o sistema garante.
+          const { frase } = await expectativaDeAtendimento(pool, tenantId, new Date());
+          return {
+            ok: true,
+            case_id: res.caseId,
+            message: `caso aberto; continue a conversa com o lead normalmente. ${frase}`,
+          };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao abrir o caso — encerre o turno.' },
+          };
+        }
+      },
+    });
+    rawTools.provide_case_update = tool({
+      ...AGENT_TOOL_DEFS.provide_case_update,
+      execute: async (raw) => {
+        const parsed = provideCaseUpdateInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          return {
+            ok: false,
+            error: { code: 'invalid_payload', message: 'informe case_id e info (texto).' },
+          };
+        }
+        try {
+          const res = await provideCaseUpdate(
+            pool,
+            { tenantId, conversationId: input.conversationId },
+            { caseId: parsed.data.case_id, info: parsed.data.info },
+          );
+          if (!res.ok) return res;
+          return { ok: true, message: 'informação enviada ao responsável; aguarde o retorno pelo caso.' };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return {
+            ok: false,
+            error: { code: 'internal_error', message: 'erro interno ao atualizar o caso — encerre o turno.' },
+          };
+        }
+      },
+    });
+  }
+
+  // Fase 0 (convergência): a tool de conhecimento só entra quando o agente
+  // publicado tem KB ativa — def estática permanece no AGENT_TOOL_DEFS (prefixo).
+  if (agentConfig?.activeKbVersionId == null || broadPizzaDiscovery) {
+    delete rawTools.search_knowledge;
+  }
+
+  // A ferramenta de template só entra em canal que EXIGE template fora da janela.
+  // Num canal que fala livre a qualquer hora ela nunca teria uso — e tool inútil no
+  // prompt não é neutra: gasta contexto e degrada a escolha do modelo.
+  {
+    const provider = await loadChannelProvider(pool, tenantId, input.channelSessionId);
+    if (!capabilitiesOf(provider).requiresTemplates) {
+      delete rawTools.send_template;
+    }
+  }
+
+  // 2B-tools: tools do catálogo MCP habilitadas NA TELA entram no run (audit +
+  // role/scope da ponte nativa; envio e handoff do catálogo são bloqueados —
   // ver edge/crm/mcp-tools.ts). As 8 tools do engine têm precedência de nome.
   let mcpCleanup: (() => Promise<void>) | null = null;
   if (agentConfig !== null && agentConfig.toolIds.length > 0) {
@@ -661,7 +2306,7 @@ export interface InboundTurnKnobs {
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
-            reasoningEffort: agentConfig.reasoningEffort as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null,
+            reasoningEffort: agentConfig.reasoningEffort ?? undefined,
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),
@@ -716,7 +2361,7 @@ export interface InboundTurnKnobs {
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
-            reasoningEffort: agentConfig.reasoningEffort as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null,
+            reasoningEffort: agentConfig.reasoningEffort ?? undefined,
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),
@@ -974,4 +2619,3 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
     });
   };
 }
-

@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 53934)
-Total output lines: 7027
-
 export type Json =
   | string
   | number
@@ -772,7 +769,5409 @@ export type Database = {
           id?: string
           invocation_kind: string
           latency_ms: number
-          message_id?: s…41934 tokens truncated…   Args: { p_contact: string; p_org: string; p_session: string }
+          message_id?: string | null
+          model: string
+          organization_id: string
+          prompt_blob_path?: string | null
+          prompt_tokens?: number
+          response_blob_path?: string | null
+          total_tokens?: number | null
+        }
+        Update: {
+          agent_id?: string | null
+          citations?: Json
+          completion_tokens?: number
+          conversation_id?: string | null
+          cost_cents?: number
+          created_at?: string
+          error_payload?: Json | null
+          finish_reason?: string | null
+          id?: string
+          invocation_kind?: string
+          latency_ms?: number
+          message_id?: string | null
+          model?: string
+          organization_id?: string
+          prompt_blob_path?: string | null
+          prompt_tokens?: number
+          response_blob_path?: string | null
+          total_tokens?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_invocations_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_invocations_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_invocations_message_id_fkey"
+            columns: ["message_id"]
+            isOneToOne: false
+            referencedRelation: "messages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_invocations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_knowledge_sources: {
+        Row: {
+          agent_id: string
+          chunks_count: number
+          created_at: string
+          id: string
+          ingested_at: string | null
+          is_active: boolean
+          last_index_error: string | null
+          last_index_status: string | null
+          last_indexed_at: string | null
+          name: string
+          organization_id: string
+          source_metadata: Json
+          source_type: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          agent_id: string
+          chunks_count?: number
+          created_at?: string
+          id?: string
+          ingested_at?: string | null
+          is_active?: boolean
+          last_index_error?: string | null
+          last_index_status?: string | null
+          last_indexed_at?: string | null
+          name?: string
+          organization_id: string
+          source_metadata?: Json
+          source_type: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          agent_id?: string
+          chunks_count?: number
+          created_at?: string
+          id?: string
+          ingested_at?: string | null
+          is_active?: boolean
+          last_index_error?: string | null
+          last_index_status?: string | null
+          last_indexed_at?: string | null
+          name?: string
+          organization_id?: string
+          source_metadata?: Json
+          source_type?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_knowledge_sources_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_knowledge_sources_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_knowledge_versions: {
+        Row: {
+          activated_at: string | null
+          activated_by: string | null
+          agent_id: string
+          created_at: string
+          description: string | null
+          error_message: string | null
+          id: string
+          indexed_at: string | null
+          is_active: boolean
+          organization_id: string
+          sources_snapshot: Json
+          status: string | null
+          total_chunks: number
+          version_number: number
+        }
+        Insert: {
+          activated_at?: string | null
+          activated_by?: string | null
+          agent_id: string
+          created_at?: string
+          description?: string | null
+          error_message?: string | null
+          id?: string
+          indexed_at?: string | null
+          is_active?: boolean
+          organization_id: string
+          sources_snapshot?: Json
+          status?: string | null
+          total_chunks?: number
+          version_number: number
+        }
+        Update: {
+          activated_at?: string | null
+          activated_by?: string | null
+          agent_id?: string
+          created_at?: string
+          description?: string | null
+          error_message?: string | null
+          id?: string
+          indexed_at?: string | null
+          is_active?: boolean
+          organization_id?: string
+          sources_snapshot?: Json
+          status?: string | null
+          total_chunks?: number
+          version_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_knowledge_versions_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_knowledge_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_models: {
+        Row: {
+          context_window: number | null
+          deprecated_at: string | null
+          description: string | null
+          display_name: string
+          id: string
+          input_price_per_million_cents: number | null
+          is_default_for_provider: boolean
+          metadata: Json
+          model_id: string
+          output_price_per_million_cents: number | null
+          provider: string
+          released_at: string | null
+          supports_tools: boolean
+        }
+        Insert: {
+          context_window?: number | null
+          deprecated_at?: string | null
+          description?: string | null
+          display_name: string
+          id?: string
+          input_price_per_million_cents?: number | null
+          is_default_for_provider?: boolean
+          metadata?: Json
+          model_id: string
+          output_price_per_million_cents?: number | null
+          provider: string
+          released_at?: string | null
+          supports_tools?: boolean
+        }
+        Update: {
+          context_window?: number | null
+          deprecated_at?: string | null
+          description?: string | null
+          display_name?: string
+          id?: string
+          input_price_per_million_cents?: number | null
+          is_default_for_provider?: boolean
+          metadata?: Json
+          model_id?: string
+          output_price_per_million_cents?: number | null
+          provider?: string
+          released_at?: string | null
+          supports_tools?: boolean
+        }
+        Relationships: []
+      }
+      ai_pricing: {
+        Row: {
+          completion_cents_per_million_tokens: number | null
+          effective_from: string
+          embedding_cents_per_million_tokens: number | null
+          model: string
+          notes: string | null
+          prompt_cents_per_million_tokens: number | null
+          superseded_at: string | null
+        }
+        Insert: {
+          completion_cents_per_million_tokens?: number | null
+          effective_from?: string
+          embedding_cents_per_million_tokens?: number | null
+          model: string
+          notes?: string | null
+          prompt_cents_per_million_tokens?: number | null
+          superseded_at?: string | null
+        }
+        Update: {
+          completion_cents_per_million_tokens?: number | null
+          effective_from?: string
+          embedding_cents_per_million_tokens?: number | null
+          model?: string
+          notes?: string | null
+          prompt_cents_per_million_tokens?: number | null
+          superseded_at?: string | null
+        }
+        Relationships: []
+      }
+      ai_provider_credentials: {
+        Row: {
+          api_key_encrypted: string
+          api_key_iv: string
+          api_key_last4: string
+          api_key_tag: string
+          created_at: string
+          created_by: string | null
+          id: string
+          is_active: boolean
+          label: string
+          models_available: string[] | null
+          organization_id: string
+          provider: string
+          updated_at: string
+          validated_at: string | null
+          validation_error: string | null
+        }
+        Insert: {
+          api_key_encrypted: string
+          api_key_iv: string
+          api_key_last4: string
+          api_key_tag: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          label: string
+          models_available?: string[] | null
+          organization_id: string
+          provider: string
+          updated_at?: string
+          validated_at?: string | null
+          validation_error?: string | null
+        }
+        Update: {
+          api_key_encrypted?: string
+          api_key_iv?: string
+          api_key_last4?: string
+          api_key_tag?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          label?: string
+          models_available?: string[] | null
+          organization_id?: string
+          provider?: string
+          updated_at?: string
+          validated_at?: string | null
+          validation_error?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_provider_credentials_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_router_decisions: {
+        Row: {
+          agent_id: string | null
+          confidence: number | null
+          conversation_id: string | null
+          created_at: string
+          id: string
+          intent_name: string | null
+          job_id: string | null
+          organization_id: string
+          outcome: string
+          router_id: string | null
+        }
+        Insert: {
+          agent_id?: string | null
+          confidence?: number | null
+          conversation_id?: string | null
+          created_at?: string
+          id?: string
+          intent_name?: string | null
+          job_id?: string | null
+          organization_id: string
+          outcome: string
+          router_id?: string | null
+        }
+        Update: {
+          agent_id?: string | null
+          confidence?: number | null
+          conversation_id?: string | null
+          created_at?: string
+          id?: string
+          intent_name?: string | null
+          job_id?: string | null
+          organization_id?: string
+          outcome?: string
+          router_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_router_decisions_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_router_decisions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_router_decisions_router_id_fkey"
+            columns: ["router_id"]
+            isOneToOne: false
+            referencedRelation: "ai_routers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_router_members: {
+        Row: {
+          agent_id: string
+          created_at: string
+          examples: string[]
+          id: string
+          intent_description: string
+          intent_name: string
+          organization_id: string
+          position: number
+          router_id: string
+          updated_at: string
+        }
+        Insert: {
+          agent_id: string
+          created_at?: string
+          examples?: string[]
+          id?: string
+          intent_description: string
+          intent_name: string
+          organization_id: string
+          position?: number
+          router_id: string
+          updated_at?: string
+        }
+        Update: {
+          agent_id?: string
+          created_at?: string
+          examples?: string[]
+          id?: string
+          intent_description?: string
+          intent_name?: string
+          organization_id?: string
+          position?: number
+          router_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_router_members_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_router_members_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_router_members_router_id_fkey"
+            columns: ["router_id"]
+            isOneToOne: false
+            referencedRelation: "ai_routers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_routers: {
+        Row: {
+          channel_session_id: string
+          config: Json
+          created_at: string
+          created_by: string | null
+          fallback_agent_id: string | null
+          id: string
+          is_active: boolean
+          name: string
+          organization_id: string
+          updated_at: string
+        }
+        Insert: {
+          channel_session_id: string
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          fallback_agent_id?: string | null
+          id?: string
+          is_active?: boolean
+          name: string
+          organization_id: string
+          updated_at?: string
+        }
+        Update: {
+          channel_session_id?: string
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          fallback_agent_id?: string | null
+          id?: string
+          is_active?: boolean
+          name?: string
+          organization_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_routers_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_routers_fallback_agent_id_fkey"
+            columns: ["fallback_agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_routers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      api_audit_log: {
+        Row: {
+          acting_as_platform_admin: boolean
+          action: string
+          actor_api_token_id: string | null
+          actor_ip: unknown | null
+          actor_user_agent: string | null
+          actor_user_id: string | null
+          bypassed_rls: boolean
+          created_at: string
+          id: string
+          metadata: Json
+          organization_id: string | null
+          request_id: string | null
+          resource_id: string | null
+          resource_type: string | null
+        }
+        Insert: {
+          acting_as_platform_admin?: boolean
+          action: string
+          actor_api_token_id?: string | null
+          actor_ip?: unknown | null
+          actor_user_agent?: string | null
+          actor_user_id?: string | null
+          bypassed_rls?: boolean
+          created_at?: string
+          id?: string
+          metadata?: Json
+          organization_id?: string | null
+          request_id?: string | null
+          resource_id?: string | null
+          resource_type?: string | null
+        }
+        Update: {
+          acting_as_platform_admin?: boolean
+          action?: string
+          actor_api_token_id?: string | null
+          actor_ip?: unknown | null
+          actor_user_agent?: string | null
+          actor_user_id?: string | null
+          bypassed_rls?: boolean
+          created_at?: string
+          id?: string
+          metadata?: Json
+          organization_id?: string | null
+          request_id?: string | null
+          resource_id?: string | null
+          resource_type?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "api_audit_log_actor_api_token_id_fkey"
+            columns: ["actor_api_token_id"]
+            isOneToOne: false
+            referencedRelation: "api_tokens"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "api_audit_log_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      api_tokens: {
+        Row: {
+          created_at: string
+          created_by: string
+          expires_at: string | null
+          id: string
+          last_used_at: string | null
+          last_used_ip: unknown | null
+          name: string
+          organization_id: string
+          prefix: string
+          revoked_at: string | null
+          revoked_by: string | null
+          scopes: Json
+          token_hash: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by: string
+          expires_at?: string | null
+          id?: string
+          last_used_at?: string | null
+          last_used_ip?: unknown | null
+          name: string
+          organization_id: string
+          prefix: string
+          revoked_at?: string | null
+          revoked_by?: string | null
+          scopes?: Json
+          token_hash: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          expires_at?: string | null
+          id?: string
+          last_used_at?: string | null
+          last_used_ip?: unknown | null
+          name?: string
+          organization_id?: string
+          prefix?: string
+          revoked_at?: string | null
+          revoked_by?: string | null
+          scopes?: Json
+          token_hash?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "api_tokens_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      attendant_availability: {
+        Row: {
+          capacity: number
+          id: string
+          is_available: boolean
+          last_heartbeat_at: string | null
+          organization_id: string
+          schedule: Json
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          capacity?: number
+          id?: string
+          is_available?: boolean
+          last_heartbeat_at?: string | null
+          organization_id: string
+          schedule?: Json
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          capacity?: number
+          id?: string
+          is_available?: boolean
+          last_heartbeat_at?: string | null
+          organization_id?: string
+          schedule?: Json
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "attendant_availability_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      automation_rule_runs: {
+        Row: {
+          actions_result: Json
+          created_at: string
+          error: string | null
+          event_id: string | null
+          id: string
+          organization_id: string
+          rule_id: string
+          status: string
+        }
+        Insert: {
+          actions_result?: Json
+          created_at?: string
+          error?: string | null
+          event_id?: string | null
+          id?: string
+          organization_id: string
+          rule_id: string
+          status: string
+        }
+        Update: {
+          actions_result?: Json
+          created_at?: string
+          error?: string | null
+          event_id?: string | null
+          id?: string
+          organization_id?: string
+          rule_id?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "automation_rule_runs_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "event_log"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "automation_rule_runs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "automation_rule_runs_rule_id_fkey"
+            columns: ["rule_id"]
+            isOneToOne: false
+            referencedRelation: "automation_rules"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      automation_rules: {
+        Row: {
+          actions: Json
+          conditions: Json
+          created_at: string
+          created_by_user_id: string | null
+          id: string
+          is_active: boolean
+          last_change_actor_kind: string | null
+          last_change_at: string | null
+          last_run_at: string | null
+          name: string
+          organization_id: string
+          run_count: number
+          trigger_event: string
+          updated_at: string
+        }
+        Insert: {
+          actions?: Json
+          conditions?: Json
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          is_active?: boolean
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          last_run_at?: string | null
+          name: string
+          organization_id: string
+          run_count?: number
+          trigger_event: string
+          updated_at?: string
+        }
+        Update: {
+          actions?: Json
+          conditions?: Json
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          is_active?: boolean
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          last_run_at?: string | null
+          name?: string
+          organization_id?: string
+          run_count?: number
+          trigger_event?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "automation_rules_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      before_send_traces: {
+        Row: {
+          channel_session_id: string
+          contact_id: string | null
+          created_at: string
+          id: string
+          job_id: string
+          organization_id: string
+          trace: Json
+          vetoed_code: string | null
+          vetoed_gate: string | null
+        }
+        Insert: {
+          channel_session_id: string
+          contact_id?: string | null
+          created_at?: string
+          id?: string
+          job_id: string
+          organization_id: string
+          trace: Json
+          vetoed_code?: string | null
+          vetoed_gate?: string | null
+        }
+        Update: {
+          channel_session_id?: string
+          contact_id?: string | null
+          created_at?: string
+          id?: string
+          job_id?: string
+          organization_id?: string
+          trace?: Json
+          vetoed_code?: string | null
+          vetoed_gate?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "before_send_traces_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "before_send_traces_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "before_send_traces_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "job_queue"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "before_send_traces_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      channel_knobs: {
+        Row: {
+          allow_sunday: boolean | null
+          channel_session_id: string
+          created_at: string
+          health_knobs: Json | null
+          jitter_max_ms: number | null
+          number_activated_at: string
+          organization_id: string
+          spinning_knobs: Json | null
+          throttle_ms: number | null
+          timezone: string | null
+          updated_at: string
+          warmup_daily_caps: Json | null
+          window_end_hour: number | null
+          window_start_hour: number | null
+        }
+        Insert: {
+          allow_sunday?: boolean | null
+          channel_session_id: string
+          created_at?: string
+          health_knobs?: Json | null
+          jitter_max_ms?: number | null
+          number_activated_at?: string
+          organization_id: string
+          spinning_knobs?: Json | null
+          throttle_ms?: number | null
+          timezone?: string | null
+          updated_at?: string
+          warmup_daily_caps?: Json | null
+          window_end_hour?: number | null
+          window_start_hour?: number | null
+        }
+        Update: {
+          allow_sunday?: boolean | null
+          channel_session_id?: string
+          created_at?: string
+          health_knobs?: Json | null
+          jitter_max_ms?: number | null
+          number_activated_at?: string
+          organization_id?: string
+          spinning_knobs?: Json | null
+          throttle_ms?: number | null
+          timezone?: string | null
+          updated_at?: string
+          warmup_daily_caps?: Json | null
+          window_end_hour?: number | null
+          window_start_hour?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_knobs_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "channel_knobs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      channel_session_health: {
+        Row: {
+          channel_session_id: string
+          escalated_status: string | null
+          health_held_at: string | null
+          health_hold_active: boolean
+          health_hold_reason: string | null
+          health_released_at: string | null
+          id: string
+          organization_id: string
+          status: string
+          status_changed_at: string
+          updated_at: string
+        }
+        Insert: {
+          channel_session_id: string
+          escalated_status?: string | null
+          health_held_at?: string | null
+          health_hold_active?: boolean
+          health_hold_reason?: string | null
+          health_released_at?: string | null
+          id?: string
+          organization_id: string
+          status: string
+          status_changed_at?: string
+          updated_at?: string
+        }
+        Update: {
+          channel_session_id?: string
+          escalated_status?: string | null
+          health_held_at?: string | null
+          health_hold_active?: boolean
+          health_hold_reason?: string | null
+          health_released_at?: string | null
+          id?: string
+          organization_id?: string
+          status?: string
+          status_changed_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_session_health_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "channel_session_health_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      channel_session_warmup: {
+        Row: {
+          channel_session_id: string
+          day: string
+          id: string
+          messages_received: number
+          messages_sent: number
+          organization_id: string
+          unique_contacts: number
+        }
+        Insert: {
+          channel_session_id: string
+          day: string
+          id?: string
+          messages_received?: number
+          messages_sent?: number
+          organization_id: string
+          unique_contacts?: number
+        }
+        Update: {
+          channel_session_id?: string
+          day?: string
+          id?: string
+          messages_received?: number
+          messages_sent?: number
+          organization_id?: string
+          unique_contacts?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_session_warmup_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "channel_session_warmup_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      channel_sessions: {
+        Row: {
+          archived_at: string | null
+          consecutive_health_fails: number
+          created_at: string
+          created_by: string | null
+          daily_message_limit: number
+          display_name: string | null
+          engine: string
+          id: string
+          is_warmup_complete: boolean | null
+          last_health_check_at: string | null
+          last_status_change_at: string
+          meta_phone_number_id: string | null
+          meta_token_encrypted: string | null
+          meta_waba_id: string | null
+          metadata: Json
+          organization_id: string
+          phone_number: string | null
+          provider: string
+          status: string
+          status_reason: string | null
+          updated_at: string
+          waha_session_name: string | null
+          warmup_completed_at: string | null
+          warmup_started_at: string | null
+          webhook_path_token: string
+          webhook_secret_encrypted: string
+        }
+        Insert: {
+          archived_at?: string | null
+          consecutive_health_fails?: number
+          created_at?: string
+          created_by?: string | null
+          daily_message_limit?: number
+          display_name?: string | null
+          engine?: string
+          id?: string
+          is_warmup_complete?: boolean | null
+          last_health_check_at?: string | null
+          last_status_change_at?: string
+          meta_phone_number_id?: string | null
+          meta_token_encrypted?: string | null
+          meta_waba_id?: string | null
+          metadata?: Json
+          organization_id: string
+          phone_number?: string | null
+          provider?: string
+          status?: string
+          status_reason?: string | null
+          updated_at?: string
+          waha_session_name?: string | null
+          warmup_completed_at?: string | null
+          warmup_started_at?: string | null
+          webhook_path_token?: string
+          webhook_secret_encrypted: string
+        }
+        Update: {
+          archived_at?: string | null
+          consecutive_health_fails?: number
+          created_at?: string
+          created_by?: string | null
+          daily_message_limit?: number
+          display_name?: string | null
+          engine?: string
+          id?: string
+          is_warmup_complete?: boolean | null
+          last_health_check_at?: string | null
+          last_status_change_at?: string
+          meta_phone_number_id?: string | null
+          meta_token_encrypted?: string | null
+          meta_waba_id?: string | null
+          metadata?: Json
+          organization_id?: string
+          phone_number?: string | null
+          provider?: string
+          status?: string
+          status_reason?: string | null
+          updated_at?: string
+          waha_session_name?: string | null
+          warmup_completed_at?: string | null
+          warmup_started_at?: string | null
+          webhook_path_token?: string
+          webhook_secret_encrypted?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_sessions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      contact_field_proposals: {
+        Row: {
+          campo: string
+          contact_id: string
+          conversation_id: string | null
+          decided_at: string | null
+          decided_by_user_id: string | null
+          expires_at: string
+          id: string
+          message_id: string | null
+          motivo_recusa: string | null
+          organization_id: string
+          proposed_at: string
+          proposed_by_agent_id: string | null
+          status: string
+          trecho: string | null
+          updated_at: string
+          valor_anterior: string | null
+          valor_proposto: string
+        }
+        Insert: {
+          campo: string
+          contact_id: string
+          conversation_id?: string | null
+          decided_at?: string | null
+          decided_by_user_id?: string | null
+          expires_at: string
+          id?: string
+          message_id?: string | null
+          motivo_recusa?: string | null
+          organization_id: string
+          proposed_at?: string
+          proposed_by_agent_id?: string | null
+          status?: string
+          trecho?: string | null
+          updated_at?: string
+          valor_anterior?: string | null
+          valor_proposto: string
+        }
+        Update: {
+          campo?: string
+          contact_id?: string
+          conversation_id?: string | null
+          decided_at?: string | null
+          decided_by_user_id?: string | null
+          expires_at?: string
+          id?: string
+          message_id?: string | null
+          motivo_recusa?: string | null
+          organization_id?: string
+          proposed_at?: string
+          proposed_by_agent_id?: string | null
+          status?: string
+          trecho?: string | null
+          updated_at?: string
+          valor_anterior?: string | null
+          valor_proposto?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contact_field_proposals_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_field_proposals_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_field_proposals_message_id_fkey"
+            columns: ["message_id"]
+            isOneToOne: false
+            referencedRelation: "messages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_field_proposals_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_field_proposals_proposed_by_agent_id_fkey"
+            columns: ["proposed_by_agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      contacts: {
+        Row: {
+          anonymized_at: string | null
+          avatar_storage_path: string | null
+          avatar_updated_at: string | null
+          birthdate: string | null
+          blocked_at: string | null
+          blocked_reason: string | null
+          consent: Json
+          cpf_encrypted: string | null
+          cpf_hash: string | null
+          created_at: string
+          created_by_user_id: string | null
+          display_name: string | null
+          email: string | null
+          email_normalized: string | null
+          force_human: boolean
+          id: string
+          is_anonymized: boolean
+          is_blocked: boolean
+          is_merged_into: string | null
+          last_activity_at: string | null
+          locale: string | null
+          merged_at: string | null
+          name: string | null
+          organization_id: string
+          phone_number: string | null
+          source: string
+          source_metadata: Json
+          tags: string[]
+          updated_at: string
+          wa_identity: string | null
+        }
+        Insert: {
+          anonymized_at?: string | null
+          avatar_storage_path?: string | null
+          avatar_updated_at?: string | null
+          birthdate?: string | null
+          blocked_at?: string | null
+          blocked_reason?: string | null
+          consent?: Json
+          cpf_encrypted?: string | null
+          cpf_hash?: string | null
+          created_at?: string
+          created_by_user_id?: string | null
+          display_name?: string | null
+          email?: string | null
+          email_normalized?: string | null
+          force_human?: boolean
+          id?: string
+          is_anonymized?: boolean
+          is_blocked?: boolean
+          is_merged_into?: string | null
+          last_activity_at?: string | null
+          locale?: string | null
+          merged_at?: string | null
+          name?: string | null
+          organization_id: string
+          phone_number?: string | null
+          source?: string
+          source_metadata?: Json
+          tags?: string[]
+          updated_at?: string
+          wa_identity?: string | null
+        }
+        Update: {
+          anonymized_at?: string | null
+          avatar_storage_path?: string | null
+          avatar_updated_at?: string | null
+          birthdate?: string | null
+          blocked_at?: string | null
+          blocked_reason?: string | null
+          consent?: Json
+          cpf_encrypted?: string | null
+          cpf_hash?: string | null
+          created_at?: string
+          created_by_user_id?: string | null
+          display_name?: string | null
+          email?: string | null
+          email_normalized?: string | null
+          force_human?: boolean
+          id?: string
+          is_anonymized?: boolean
+          is_blocked?: boolean
+          is_merged_into?: string | null
+          last_activity_at?: string | null
+          locale?: string | null
+          merged_at?: string | null
+          name?: string | null
+          organization_id?: string
+          phone_number?: string | null
+          source?: string
+          source_metadata?: Json
+          tags?: string[]
+          updated_at?: string
+          wa_identity?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contacts_is_merged_into_fkey"
+            columns: ["is_merged_into"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contacts_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      conversation_assignment_events: {
+        Row: {
+          changed_by: string | null
+          conversation_id: string
+          created_at: string
+          from_user_id: string | null
+          id: string
+          organization_id: string
+          reason: string
+          to_user_id: string | null
+        }
+        Insert: {
+          changed_by?: string | null
+          conversation_id: string
+          created_at?: string
+          from_user_id?: string | null
+          id?: string
+          organization_id: string
+          reason: string
+          to_user_id?: string | null
+        }
+        Update: {
+          changed_by?: string | null
+          conversation_id?: string
+          created_at?: string
+          from_user_id?: string | null
+          id?: string
+          organization_id?: string
+          reason?: string
+          to_user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "conversation_assignment_events_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversation_assignment_events_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      conversation_notes: {
+        Row: {
+          body: string
+          conversation_id: string
+          created_at: string
+          created_by_name: string | null
+          created_by_user_id: string | null
+          id: string
+          organization_id: string
+        }
+        Insert: {
+          body: string
+          conversation_id: string
+          created_at?: string
+          created_by_name?: string | null
+          created_by_user_id?: string | null
+          id?: string
+          organization_id: string
+        }
+        Update: {
+          body?: string
+          conversation_id?: string
+          created_at?: string
+          created_by_name?: string | null
+          created_by_user_id?: string | null
+          id?: string
+          organization_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "conversation_notes_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversation_notes_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      conversations: {
+        Row: {
+          active_agent_set_at: string | null
+          active_ai_agent_id: string | null
+          active_intent: string | null
+          assigned_at: string | null
+          assigned_to_user_id: string | null
+          assignee_kind: string | null
+          bot_silenced_until: string | null
+          channel: string
+          channel_session_id: string
+          contact_id: string
+          created_at: string
+          group_chat_id: string | null
+          id: string
+          is_group: boolean
+          last_handoff_at: string | null
+          last_handoff_reason: string | null
+          last_inbound_at: string | null
+          last_message_at: string | null
+          last_message_preview: string | null
+          last_outbound_at: string | null
+          metadata: Json
+          organization_id: string
+          rag_review_status: string | null
+          snooze_until: string | null
+          snoozed_at: string | null
+          snoozed_by_user_id: string | null
+          status: string
+          status_changed_at: string
+          tags: string[]
+          unread_count_for_assignee: number
+          updated_at: string
+          usable_for_rag: boolean
+          usable_for_rag_marked_at: string | null
+          usable_for_rag_marked_by: string | null
+        }
+        Insert: {
+          active_agent_set_at?: string | null
+          active_ai_agent_id?: string | null
+          active_intent?: string | null
+          assigned_at?: string | null
+          assigned_to_user_id?: string | null
+          assignee_kind?: string | null
+          bot_silenced_until?: string | null
+          channel?: string
+          channel_session_id: string
+          contact_id: string
+          created_at?: string
+          group_chat_id?: string | null
+          id?: string
+          is_group?: boolean
+          last_handoff_at?: string | null
+          last_handoff_reason?: string | null
+          last_inbound_at?: string | null
+          last_message_at?: string | null
+          last_message_preview?: string | null
+          last_outbound_at?: string | null
+          metadata?: Json
+          organization_id: string
+          rag_review_status?: string | null
+          snooze_until?: string | null
+          snoozed_at?: string | null
+          snoozed_by_user_id?: string | null
+          status?: string
+          status_changed_at?: string
+          tags?: string[]
+          unread_count_for_assignee?: number
+          updated_at?: string
+          usable_for_rag?: boolean
+          usable_for_rag_marked_at?: string | null
+          usable_for_rag_marked_by?: string | null
+        }
+        Update: {
+          active_agent_set_at?: string | null
+          active_ai_agent_id?: string | null
+          active_intent?: string | null
+          assigned_at?: string | null
+          assigned_to_user_id?: string | null
+          assignee_kind?: string | null
+          bot_silenced_until?: string | null
+          channel?: string
+          channel_session_id?: string
+          contact_id?: string
+          created_at?: string
+          group_chat_id?: string | null
+          id?: string
+          is_group?: boolean
+          last_handoff_at?: string | null
+          last_handoff_reason?: string | null
+          last_inbound_at?: string | null
+          last_message_at?: string | null
+          last_message_preview?: string | null
+          last_outbound_at?: string | null
+          metadata?: Json
+          organization_id?: string
+          rag_review_status?: string | null
+          snooze_until?: string | null
+          snoozed_at?: string | null
+          snoozed_by_user_id?: string | null
+          status?: string
+          status_changed_at?: string
+          tags?: string[]
+          unread_count_for_assignee?: number
+          updated_at?: string
+          usable_for_rag?: boolean
+          usable_for_rag_marked_at?: string | null
+          usable_for_rag_marked_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "conversations_active_ai_agent_id_fkey"
+            columns: ["active_ai_agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_lead_activities: {
+        Row: {
+          actor_agent_id: string | null
+          actor_kind: string | null
+          contact_id: string | null
+          created_at: string
+          evidence: Json | null
+          id: string
+          lead_id: string
+          metadata: Json
+          organization_id: string
+          payload: Json
+          performed_at: string
+          performed_by_user_id: string | null
+          reason: string | null
+          source_id: string | null
+          source_module: string
+          type: string
+        }
+        Insert: {
+          actor_agent_id?: string | null
+          actor_kind?: string | null
+          contact_id?: string | null
+          created_at?: string
+          evidence?: Json | null
+          id?: string
+          lead_id: string
+          metadata?: Json
+          organization_id: string
+          payload?: Json
+          performed_at?: string
+          performed_by_user_id?: string | null
+          reason?: string | null
+          source_id?: string | null
+          source_module: string
+          type: string
+        }
+        Update: {
+          actor_agent_id?: string | null
+          actor_kind?: string | null
+          contact_id?: string | null
+          created_at?: string
+          evidence?: Json | null
+          id?: string
+          lead_id?: string
+          metadata?: Json
+          organization_id?: string
+          payload?: Json
+          performed_at?: string
+          performed_by_user_id?: string | null
+          reason?: string | null
+          source_id?: string | null
+          source_module?: string
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_lead_activities_actor_agent_id_fkey"
+            columns: ["actor_agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_activities_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_activities_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_activities_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_lead_links: {
+        Row: {
+          created_at: string
+          created_by_user_id: string | null
+          id: string
+          lead_id: string
+          link_kind: string
+          metadata: Json
+          organization_id: string
+          target_id: string
+          target_kind: string
+        }
+        Insert: {
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          lead_id: string
+          link_kind: string
+          metadata?: Json
+          organization_id: string
+          target_id: string
+          target_kind: string
+        }
+        Update: {
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          lead_id?: string
+          link_kind?: string
+          metadata?: Json
+          organization_id?: string
+          target_id?: string
+          target_kind?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_lead_links_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_links_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_lead_reactivations: {
+        Row: {
+          decided_at: string | null
+          decided_by_user_id: string | null
+          draft: string | null
+          expires_at: string
+          id: string
+          lead_id: string
+          organization_id: string
+          proposed_at: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          decided_at?: string | null
+          decided_by_user_id?: string | null
+          draft?: string | null
+          expires_at: string
+          id?: string
+          lead_id: string
+          organization_id: string
+          proposed_at?: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          decided_at?: string | null
+          decided_by_user_id?: string | null
+          draft?: string | null
+          expires_at?: string
+          id?: string
+          lead_id?: string
+          organization_id?: string
+          proposed_at?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_lead_reactivations_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_reactivations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_lead_risk_states: {
+        Row: {
+          bucket: string
+          cold_hours: number
+          detected_at: string
+          lead_id: string
+          organization_id: string
+          since: string
+          updated_at: string
+        }
+        Insert: {
+          bucket: string
+          cold_hours: number
+          detected_at?: string
+          lead_id: string
+          organization_id: string
+          since: string
+          updated_at?: string
+        }
+        Update: {
+          bucket?: string
+          cold_hours?: number
+          detected_at?: string
+          lead_id?: string
+          organization_id?: string
+          since?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_lead_risk_states_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: true
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_risk_states_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_lead_scores: {
+        Row: {
+          ai_probability: number | null
+          ai_probability_at: string | null
+          ai_probability_band: string | null
+          ai_probability_band_since: string | null
+          ai_probability_evidence: Json
+          ai_probability_reason: string | null
+          lead_id: string
+          organization_id: string
+          updated_at: string
+        }
+        Insert: {
+          ai_probability?: number | null
+          ai_probability_at?: string | null
+          ai_probability_band?: string | null
+          ai_probability_band_since?: string | null
+          ai_probability_evidence?: Json
+          ai_probability_reason?: string | null
+          lead_id: string
+          organization_id: string
+          updated_at?: string
+        }
+        Update: {
+          ai_probability?: number | null
+          ai_probability_at?: string | null
+          ai_probability_band?: string | null
+          ai_probability_band_since?: string | null
+          ai_probability_evidence?: Json
+          ai_probability_reason?: string | null
+          lead_id?: string
+          organization_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_lead_scores_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: true
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_lead_scores_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_leads: {
+        Row: {
+          assigned_at: string | null
+          closed_at: string | null
+          contact_id: string | null
+          created_at: string
+          created_by_user_id: string | null
+          currency: string | null
+          custom_fields: Json
+          description: string | null
+          expected_close_date: string | null
+          external_id: string | null
+          id: string
+          last_activity_at: string | null
+          lost_reason: string | null
+          organization_id: string
+          owner_agent_id: string | null
+          owner_kind: string | null
+          owner_user_id: string | null
+          pipeline_id: string
+          position_in_stage: number
+          source: string
+          source_metadata: Json
+          stage_changed_at: string | null
+          stage_id: string
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          value_cents: number | null
+        }
+        Insert: {
+          assigned_at?: string | null
+          closed_at?: string | null
+          contact_id?: string | null
+          created_at?: string
+          created_by_user_id?: string | null
+          currency?: string | null
+          custom_fields?: Json
+          description?: string | null
+          expected_close_date?: string | null
+          external_id?: string | null
+          id?: string
+          last_activity_at?: string | null
+          lost_reason?: string | null
+          organization_id: string
+          owner_agent_id?: string | null
+          owner_kind?: string | null
+          owner_user_id?: string | null
+          pipeline_id: string
+          position_in_stage?: number
+          source?: string
+          source_metadata?: Json
+          stage_changed_at?: string | null
+          stage_id: string
+          status?: string
+          tags?: string[]
+          title: string
+          updated_at?: string
+          value_cents?: number | null
+        }
+        Update: {
+          assigned_at?: string | null
+          closed_at?: string | null
+          contact_id?: string | null
+          created_at?: string
+          created_by_user_id?: string | null
+          currency?: string | null
+          custom_fields?: Json
+          description?: string | null
+          expected_close_date?: string | null
+          external_id?: string | null
+          id?: string
+          last_activity_at?: string | null
+          lost_reason?: string | null
+          organization_id?: string
+          owner_agent_id?: string | null
+          owner_kind?: string | null
+          owner_user_id?: string | null
+          pipeline_id?: string
+          position_in_stage?: number
+          source?: string
+          source_metadata?: Json
+          stage_changed_at?: string | null
+          stage_id?: string
+          status?: string
+          tags?: string[]
+          title?: string
+          updated_at?: string
+          value_cents?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_leads_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_leads_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_leads_owner_agent_id_fkey"
+            columns: ["owner_agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_leads_pipeline_id_fkey"
+            columns: ["pipeline_id"]
+            isOneToOne: false
+            referencedRelation: "crm_pipelines"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_leads_stage_id_fkey"
+            columns: ["stage_id"]
+            isOneToOne: false
+            referencedRelation: "crm_stages"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_pipelines: {
+        Row: {
+          created_at: string
+          description: string | null
+          id: string
+          is_archived: boolean
+          is_default: boolean
+          name: string
+          organization_id: string
+          position: number
+          settings: Json
+          slug: string
+          updated_at: string
+          vocabulary: Json
+        }
+        Insert: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          is_archived?: boolean
+          is_default?: boolean
+          name: string
+          organization_id: string
+          position?: number
+          settings?: Json
+          slug: string
+          updated_at?: string
+          vocabulary?: Json
+        }
+        Update: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          is_archived?: boolean
+          is_default?: boolean
+          name?: string
+          organization_id?: string
+          position?: number
+          settings?: Json
+          slug?: string
+          updated_at?: string
+          vocabulary?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_pipelines_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      crm_stages: {
+        Row: {
+          agent_stage_hint: string | null
+          color: string | null
+          created_at: string
+          description: string | null
+          expected_duration_hours: number | null
+          id: string
+          is_archived: boolean
+          is_lost: boolean
+          is_won: boolean
+          last_change_actor_kind: string | null
+          last_change_at: string | null
+          name: string
+          organization_id: string
+          pipeline_id: string
+          position: number
+          requires_human: boolean
+          slug: string
+          updated_at: string
+        }
+        Insert: {
+          agent_stage_hint?: string | null
+          color?: string | null
+          created_at?: string
+          description?: string | null
+          expected_duration_hours?: number | null
+          id?: string
+          is_archived?: boolean
+          is_lost?: boolean
+          is_won?: boolean
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          name: string
+          organization_id: string
+          pipeline_id: string
+          position: number
+          requires_human?: boolean
+          slug: string
+          updated_at?: string
+        }
+        Update: {
+          agent_stage_hint?: string | null
+          color?: string | null
+          created_at?: string
+          description?: string | null
+          expected_duration_hours?: number | null
+          id?: string
+          is_archived?: boolean
+          is_lost?: boolean
+          is_won?: boolean
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          name?: string
+          organization_id?: string
+          pipeline_id?: string
+          position?: number
+          requires_human?: boolean
+          slug?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "crm_stages_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "crm_stages_pipeline_id_fkey"
+            columns: ["pipeline_id"]
+            isOneToOne: false
+            referencedRelation: "crm_pipelines"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      cron_jobs: {
+        Row: {
+          attempts: number
+          cancel_reason: string | null
+          cancelled_at: string | null
+          contact_id: string
+          created_at: string
+          cron_expr: string | null
+          enabled: boolean
+          id: string
+          interval_ms: number | null
+          job_kind: string
+          kind: string
+          last_error: string | null
+          max_attempts: number
+          next_run_at: string
+          organization_id: string
+          payload: Json
+          tz: string
+          updated_at: string
+        }
+        Insert: {
+          attempts?: number
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          contact_id: string
+          created_at?: string
+          cron_expr?: string | null
+          enabled?: boolean
+          id?: string
+          interval_ms?: number | null
+          job_kind?: string
+          kind: string
+          last_error?: string | null
+          max_attempts?: number
+          next_run_at: string
+          organization_id: string
+          payload?: Json
+          tz?: string
+          updated_at?: string
+        }
+        Update: {
+          attempts?: number
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          contact_id?: string
+          created_at?: string
+          cron_expr?: string | null
+          enabled?: boolean
+          id?: string
+          interval_ms?: number | null
+          job_kind?: string
+          kind?: string
+          last_error?: string | null
+          max_attempts?: number
+          next_run_at?: string
+          organization_id?: string
+          payload?: Json
+          tz?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cron_jobs_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cron_jobs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      demanda_conversas: {
+        Row: {
+          conversation_id: string
+          demanda_id: string
+          organization_id: string
+          vinculada_em: string
+        }
+        Insert: {
+          conversation_id: string
+          demanda_id: string
+          organization_id: string
+          vinculada_em?: string
+        }
+        Update: {
+          conversation_id?: string
+          demanda_id?: string
+          organization_id?: string
+          vinculada_em?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "demanda_conversas_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "demanda_conversas_demanda_id_fkey"
+            columns: ["demanda_id"]
+            isOneToOne: false
+            referencedRelation: "demandas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "demanda_conversas_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      demandas: {
+        Row: {
+          aberta_em: string
+          agent_case_id: string | null
+          assunto: string | null
+          contact_id: string
+          created_at: string
+          desfecho: string | null
+          dono_kind: string
+          dono_user_id: string | null
+          estado: string
+          fechada_em: string | null
+          id: string
+          lead_id: string | null
+          organization_id: string
+          origem: string
+          prazo_em: string | null
+          proximo_passo: string | null
+          proximo_passo_em: string | null
+          updated_at: string
+        }
+        Insert: {
+          aberta_em?: string
+          agent_case_id?: string | null
+          assunto?: string | null
+          contact_id: string
+          created_at?: string
+          desfecho?: string | null
+          dono_kind?: string
+          dono_user_id?: string | null
+          estado?: string
+          fechada_em?: string | null
+          id?: string
+          lead_id?: string | null
+          organization_id: string
+          origem?: string
+          prazo_em?: string | null
+          proximo_passo?: string | null
+          proximo_passo_em?: string | null
+          updated_at?: string
+        }
+        Update: {
+          aberta_em?: string
+          agent_case_id?: string | null
+          assunto?: string | null
+          contact_id?: string
+          created_at?: string
+          desfecho?: string | null
+          dono_kind?: string
+          dono_user_id?: string | null
+          estado?: string
+          fechada_em?: string | null
+          id?: string
+          lead_id?: string | null
+          organization_id?: string
+          origem?: string
+          prazo_em?: string | null
+          proximo_passo?: string | null
+          proximo_passo_em?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "demandas_agent_case_id_fkey"
+            columns: ["agent_case_id"]
+            isOneToOne: false
+            referencedRelation: "agent_cases"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "demandas_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "demandas_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "crm_leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "demandas_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      disclosure_template_pointers: {
+        Row: {
+          organization_id: string
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          organization_id: string
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          organization_id?: string
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "disclosure_template_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "disclosure_template_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "disclosure_template_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      disclosure_template_versions: {
+        Row: {
+          body: string
+          created_at: string
+          id: string
+          organization_id: string
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          id?: string
+          organization_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          id?: string
+          organization_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "disclosure_template_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      event_log: {
+        Row: {
+          attempts: number
+          consumed_by: string[]
+          created_at: string
+          entity_id: string | null
+          entity_kind: string
+          event_type: string
+          id: string
+          last_error: string | null
+          metadata: Json
+          next_attempt_at: string | null
+          organization_id: string
+          payload: Json
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          attempts?: number
+          consumed_by?: string[]
+          created_at?: string
+          entity_id?: string | null
+          entity_kind: string
+          event_type: string
+          id?: string
+          last_error?: string | null
+          metadata?: Json
+          next_attempt_at?: string | null
+          organization_id: string
+          payload?: Json
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          attempts?: number
+          consumed_by?: string[]
+          created_at?: string
+          entity_id?: string | null
+          entity_kind?: string
+          event_type?: string
+          id?: string
+          last_error?: string | null
+          metadata?: Json
+          next_attempt_at?: string | null
+          organization_id?: string
+          payload?: Json
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "event_log_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      flywheel_distiller_proposals: {
+        Row: {
+          applied_at: string | null
+          applied_by: string | null
+          applied_version_id: string | null
+          content: string
+          dataset: string
+          evidence: Json
+          id: string
+          organization_id: string
+          proposed_at: string
+          run_id: string
+          target: string
+          type: string
+        }
+        Insert: {
+          applied_at?: string | null
+          applied_by?: string | null
+          applied_version_id?: string | null
+          content: string
+          dataset: string
+          evidence: Json
+          id?: string
+          organization_id: string
+          proposed_at?: string
+          run_id: string
+          target: string
+          type: string
+        }
+        Update: {
+          applied_at?: string | null
+          applied_by?: string | null
+          applied_version_id?: string | null
+          content?: string
+          dataset?: string
+          evidence?: Json
+          id?: string
+          organization_id?: string
+          proposed_at?: string
+          run_id?: string
+          target?: string
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "flywheel_distiller_proposals_applied_version_id_fkey"
+            columns: ["applied_version_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agent_versions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "flywheel_distiller_proposals_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      flywheel_judge_verdicts: {
+        Row: {
+          dataset: string
+          dimension: string
+          id: string
+          judge_family: string
+          judged_at: string
+          model: string
+          option_order: string
+          organization_id: string
+          provenance: Json
+          run_id: string
+          trace_id: string
+          verdict: string
+        }
+        Insert: {
+          dataset: string
+          dimension: string
+          id?: string
+          judge_family: string
+          judged_at?: string
+          model: string
+          option_order: string
+          organization_id: string
+          provenance?: Json
+          run_id: string
+          trace_id: string
+          verdict: string
+        }
+        Update: {
+          dataset?: string
+          dimension?: string
+          id?: string
+          judge_family?: string
+          judged_at?: string
+          model?: string
+          option_order?: string
+          organization_id?: string
+          provenance?: Json
+          run_id?: string
+          trace_id?: string
+          verdict?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "flywheel_judge_verdicts_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      followup_enrollment_events: {
+        Row: {
+          created_at: string
+          enrollment_id: string
+          event_type: string
+          id: string
+          idempotency_key: string | null
+          node_id: string | null
+          organization_id: string
+          payload: Json
+        }
+        Insert: {
+          created_at?: string
+          enrollment_id: string
+          event_type: string
+          id?: string
+          idempotency_key?: string | null
+          node_id?: string | null
+          organization_id: string
+          payload?: Json
+        }
+        Update: {
+          created_at?: string
+          enrollment_id?: string
+          event_type?: string
+          id?: string
+          idempotency_key?: string | null
+          node_id?: string | null
+          organization_id?: string
+          payload?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "followup_enrollment_events_enrollment_id_fkey"
+            columns: ["enrollment_id"]
+            isOneToOne: false
+            referencedRelation: "followup_enrollments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollment_events_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      followup_enrollments: {
+        Row: {
+          agent_id: string | null
+          attempts: number
+          cancel_reason: string | null
+          claimed_until: string | null
+          completed_at: string | null
+          contact_id: string
+          conversation_id: string | null
+          current_node_id: string
+          id: string
+          last_error: string | null
+          max_attempts: number
+          next_eval_at: string | null
+          organization_id: string
+          outcome: string | null
+          pointer_id: string
+          started_at: string
+          status: string
+          steps_taken: number
+          timing_plan: Json | null
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          agent_id?: string | null
+          attempts?: number
+          cancel_reason?: string | null
+          claimed_until?: string | null
+          completed_at?: string | null
+          contact_id: string
+          conversation_id?: string | null
+          current_node_id: string
+          id?: string
+          last_error?: string | null
+          max_attempts?: number
+          next_eval_at?: string | null
+          organization_id: string
+          outcome?: string | null
+          pointer_id: string
+          started_at?: string
+          status?: string
+          steps_taken?: number
+          timing_plan?: Json | null
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          agent_id?: string | null
+          attempts?: number
+          cancel_reason?: string | null
+          claimed_until?: string | null
+          completed_at?: string | null
+          contact_id?: string
+          conversation_id?: string | null
+          current_node_id?: string
+          id?: string
+          last_error?: string | null
+          max_attempts?: number
+          next_eval_at?: string | null
+          organization_id?: string
+          outcome?: string | null
+          pointer_id?: string
+          started_at?: string
+          status?: string
+          steps_taken?: number
+          timing_plan?: Json | null
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "followup_enrollments_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "ai_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollments_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollments_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollments_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollments_pointer_id_fkey"
+            columns: ["pointer_id"]
+            isOneToOne: false
+            referencedRelation: "followup_flow_pointers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_enrollments_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "followup_flow_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      followup_flow_pointers: {
+        Row: {
+          active_version_id: string | null
+          created_at: string
+          draft_graph: Json | null
+          handoff_policy: string
+          id: string
+          name: string
+          organization_id: string
+          status: string
+          trigger_config: Json
+          updated_at: string
+        }
+        Insert: {
+          active_version_id?: string | null
+          created_at?: string
+          draft_graph?: Json | null
+          handoff_policy?: string
+          id?: string
+          name: string
+          organization_id: string
+          status?: string
+          trigger_config?: Json
+          updated_at?: string
+        }
+        Update: {
+          active_version_id?: string | null
+          created_at?: string
+          draft_graph?: Json | null
+          handoff_policy?: string
+          id?: string
+          name?: string
+          organization_id?: string
+          status?: string
+          trigger_config?: Json
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "followup_flow_pointers_active_version_id_fkey"
+            columns: ["active_version_id"]
+            isOneToOne: false
+            referencedRelation: "followup_flow_versions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_flow_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      followup_flow_versions: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          graph: Json
+          id: string
+          organization_id: string
+          pointer_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          graph: Json
+          id?: string
+          organization_id: string
+          pointer_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          graph?: Json
+          id?: string
+          organization_id?: string
+          pointer_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "followup_flow_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "followup_flow_versions_pointer_id_fkey"
+            columns: ["pointer_id"]
+            isOneToOne: false
+            referencedRelation: "followup_flow_pointers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      idempotency_keys: {
+        Row: {
+          created_at: string
+          endpoint: string
+          expires_at: string
+          id: string
+          key: string
+          organization_id: string
+          request_hash: string
+          response_body: Json
+          status_code: number
+        }
+        Insert: {
+          created_at?: string
+          endpoint: string
+          expires_at?: string
+          id?: string
+          key: string
+          organization_id: string
+          request_hash: string
+          response_body: Json
+          status_code: number
+        }
+        Update: {
+          created_at?: string
+          endpoint?: string
+          expires_at?: string
+          id?: string
+          key?: string
+          organization_id?: string
+          request_hash?: string
+          response_body?: Json
+          status_code?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "idempotency_keys_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      incidents: {
+        Row: {
+          acknowledged_at: string | null
+          acknowledged_by: string | null
+          created_at: string
+          id: string
+          organization_id: string | null
+          payload: Json
+          resolution_note: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          severity: string
+          status: string
+          type: string
+          updated_at: string
+        }
+        Insert: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          created_at?: string
+          id?: string
+          organization_id?: string | null
+          payload?: Json
+          resolution_note?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          severity: string
+          status?: string
+          type: string
+          updated_at?: string
+        }
+        Update: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          created_at?: string
+          id?: string
+          organization_id?: string | null
+          payload?: Json
+          resolution_note?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          severity?: string
+          status?: string
+          type?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "incidents_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      job_queue: {
+        Row: {
+          attempts: number
+          contact_id: string | null
+          created_at: string
+          id: string
+          kind: string
+          last_error: string | null
+          locked_at: string | null
+          locked_by: string | null
+          max_attempts: number
+          organization_id: string
+          payload: Json
+          priority: number
+          run_after: string
+          source_event_id: string | null
+          status: string
+        }
+        Insert: {
+          attempts?: number
+          contact_id?: string | null
+          created_at?: string
+          id?: string
+          kind: string
+          last_error?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          max_attempts?: number
+          organization_id: string
+          payload?: Json
+          priority?: number
+          run_after?: string
+          source_event_id?: string | null
+          status?: string
+        }
+        Update: {
+          attempts?: number
+          contact_id?: string | null
+          created_at?: string
+          id?: string
+          kind?: string
+          last_error?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          max_attempts?: number
+          organization_id?: string
+          payload?: Json
+          priority?: number
+          run_after?: string
+          source_event_id?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "job_queue_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_queue_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      judge_alignment_pool: {
+        Row: {
+          added_at: string
+          dataset: string
+          dimension: string
+          id: string
+          organization_id: string
+          trace_id: string
+        }
+        Insert: {
+          added_at?: string
+          dataset: string
+          dimension: string
+          id?: string
+          organization_id: string
+          trace_id: string
+        }
+        Update: {
+          added_at?: string
+          dataset?: string
+          dimension?: string
+          id?: string
+          organization_id?: string
+          trace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "judge_alignment_pool_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      knowledge_searches: {
+        Row: {
+          created_at: string
+          hits: number
+          id: string
+          job_id: string | null
+          kb_version_id: string | null
+          organization_id: string
+          threshold: number
+          top_score: number | null
+        }
+        Insert: {
+          created_at?: string
+          hits?: number
+          id?: string
+          job_id?: string | null
+          kb_version_id?: string | null
+          organization_id: string
+          threshold: number
+          top_score?: number | null
+        }
+        Update: {
+          created_at?: string
+          hits?: number
+          id?: string
+          job_id?: string | null
+          kb_version_id?: string | null
+          organization_id?: string
+          threshold?: number
+          top_score?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "knowledge_searches_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lead_checkpoints: {
+        Row: {
+          commitments: Json
+          contact_id: string
+          created_at: string
+          id: string
+          job_id: string | null
+          next_action: string | null
+          objections: Json
+          organization_id: string
+          rolling_summary: string
+          seq: number
+        }
+        Insert: {
+          commitments?: Json
+          contact_id: string
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          next_action?: string | null
+          objections?: Json
+          organization_id: string
+          rolling_summary?: string
+          seq?: never
+        }
+        Update: {
+          commitments?: Json
+          contact_id?: string
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          next_action?: string | null
+          objections?: Json
+          organization_id?: string
+          rolling_summary?: string
+          seq?: never
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_checkpoints_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_checkpoints_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "job_queue"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_checkpoints_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lead_notes: {
+        Row: {
+          body: string
+          contact_id: string
+          created_at: string
+          embedding: Json | null
+          headline: string
+          id: string
+          organization_id: string
+          updated_at: string
+        }
+        Insert: {
+          body: string
+          contact_id: string
+          created_at?: string
+          embedding?: Json | null
+          headline: string
+          id?: string
+          organization_id: string
+          updated_at?: string
+        }
+        Update: {
+          body?: string
+          contact_id?: string
+          created_at?: string
+          embedding?: Json | null
+          headline?: string
+          id?: string
+          organization_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_notes_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_notes_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lead_state: {
+        Row: {
+          contact_id: string
+          id: string
+          next_action: string | null
+          next_action_seq: number
+          organization_id: string
+          qualification: Json
+          stage: string
+          updated_at: string
+        }
+        Insert: {
+          contact_id: string
+          id?: string
+          next_action?: string | null
+          next_action_seq?: number
+          organization_id: string
+          qualification?: Json
+          stage?: string
+          updated_at?: string
+        }
+        Update: {
+          contact_id?: string
+          id?: string
+          next_action?: string | null
+          next_action_seq?: number
+          organization_id?: string
+          qualification?: Json
+          stage?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_state_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_state_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lead_state_transitions: {
+        Row: {
+          contact_id: string
+          created_at: string
+          from_stage: string
+          id: string
+          job_id: string | null
+          organization_id: string
+          reason: string | null
+          seq: number
+          to_stage: string
+        }
+        Insert: {
+          contact_id: string
+          created_at?: string
+          from_stage: string
+          id?: string
+          job_id?: string | null
+          organization_id: string
+          reason?: string | null
+          seq?: never
+          to_stage: string
+        }
+        Update: {
+          contact_id?: string
+          created_at?: string
+          from_stage?: string
+          id?: string
+          job_id?: string | null
+          organization_id?: string
+          reason?: string | null
+          seq?: never
+          to_stage?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_state_transitions_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_state_transitions_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "job_queue"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_state_transitions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lgpd_requests: {
+        Row: {
+          attempts: number
+          cascaded_to: Json | null
+          completed_at: string | null
+          contact_id: string | null
+          created_at: string
+          due_at: string
+          emergency: boolean
+          error_message: string | null
+          external_customer_id: string | null
+          id: string
+          organization_id: string
+          received_at: string
+          request_payload: Json
+          request_type: string
+          result: Json | null
+          scope: string
+          source: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          attempts?: number
+          cascaded_to?: Json | null
+          completed_at?: string | null
+          contact_id?: string | null
+          created_at?: string
+          due_at: string
+          emergency?: boolean
+          error_message?: string | null
+          external_customer_id?: string | null
+          id?: string
+          organization_id: string
+          received_at?: string
+          request_payload?: Json
+          request_type: string
+          result?: Json | null
+          scope?: string
+          source: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          attempts?: number
+          cascaded_to?: Json | null
+          completed_at?: string | null
+          contact_id?: string | null
+          created_at?: string
+          due_at?: string
+          emergency?: boolean
+          error_message?: string | null
+          external_customer_id?: string | null
+          id?: string
+          organization_id?: string
+          received_at?: string
+          request_payload?: Json
+          request_type?: string
+          result?: Json | null
+          scope?: string
+          source?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lgpd_requests_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lgpd_requests_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      llm_calls: {
+        Row: {
+          cache_read_tokens: number
+          cache_write_tokens: number
+          contact_id: string | null
+          cost_cents: number | null
+          created_at: string
+          id: string
+          input_tokens: number
+          job_id: string | null
+          latency_ms: number | null
+          model: string
+          organization_id: string
+          output_tokens: number
+          provider: string
+          purpose: string
+          variant_id: string | null
+        }
+        Insert: {
+          cache_read_tokens?: number
+          cache_write_tokens?: number
+          contact_id?: string | null
+          cost_cents?: number | null
+          created_at?: string
+          id?: string
+          input_tokens?: number
+          job_id?: string | null
+          latency_ms?: number | null
+          model: string
+          organization_id: string
+          output_tokens?: number
+          provider: string
+          purpose?: string
+          variant_id?: string | null
+        }
+        Update: {
+          cache_read_tokens?: number
+          cache_write_tokens?: number
+          contact_id?: string | null
+          cost_cents?: number | null
+          created_at?: string
+          id?: string
+          input_tokens?: number
+          job_id?: string | null
+          latency_ms?: number | null
+          model?: string
+          organization_id?: string
+          output_tokens?: number
+          provider?: string
+          purpose?: string
+          variant_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "llm_calls_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "llm_calls_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "job_queue"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "llm_calls_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      merge_queue: {
+        Row: {
+          candidates: string[]
+          created_at: string
+          id: string
+          organization_id: string
+          reason: string
+          resolution: Json | null
+          resolved_at: string | null
+          resolved_by_user_id: string | null
+          status: string
+          trigger_payload: Json
+        }
+        Insert: {
+          candidates: string[]
+          created_at?: string
+          id?: string
+          organization_id: string
+          reason: string
+          resolution?: Json | null
+          resolved_at?: string | null
+          resolved_by_user_id?: string | null
+          status?: string
+          trigger_payload?: Json
+        }
+        Update: {
+          candidates?: string[]
+          created_at?: string
+          id?: string
+          organization_id?: string
+          reason?: string
+          resolution?: Json | null
+          resolved_at?: string | null
+          resolved_by_user_id?: string | null
+          status?: string
+          trigger_payload?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merge_queue_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      message_templates: {
+        Row: {
+          body: string
+          created_at: string
+          created_by_user_id: string | null
+          id: string
+          organization_id: string
+          owner_user_id: string | null
+          shortcut: string | null
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          organization_id: string
+          owner_user_id?: string | null
+          shortcut?: string | null
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          created_by_user_id?: string | null
+          id?: string
+          organization_id?: string
+          owner_user_id?: string | null
+          shortcut?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "message_templates_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      messages: {
+        Row: {
+          ack: number | null
+          activity_id: string | null
+          body: string | null
+          channel_session_id: string
+          contact_id: string
+          conversation_id: string
+          created_at: string
+          delivered_at: string | null
+          direction: string
+          error_code: string | null
+          error_message: string | null
+          external_id: string | null
+          id: string
+          media_derived_status: string | null
+          media_derived_text: string | null
+          media_mime: string | null
+          media_size_bytes: number | null
+          media_storage_path: string | null
+          media_url: string | null
+          metadata: Json
+          organization_id: string
+          read_at: string | null
+          sent_at: string
+          sent_by_user_id: string | null
+          sent_via: string
+          status: string
+          template_language: string | null
+          template_name: string | null
+          type: string
+          updated_at: string
+        }
+        Insert: {
+          ack?: number | null
+          activity_id?: string | null
+          body?: string | null
+          channel_session_id: string
+          contact_id: string
+          conversation_id: string
+          created_at?: string
+          delivered_at?: string | null
+          direction: string
+          error_code?: string | null
+          error_message?: string | null
+          external_id?: string | null
+          id?: string
+          media_derived_status?: string | null
+          media_derived_text?: string | null
+          media_mime?: string | null
+          media_size_bytes?: number | null
+          media_storage_path?: string | null
+          media_url?: string | null
+          metadata?: Json
+          organization_id: string
+          read_at?: string | null
+          sent_at?: string
+          sent_by_user_id?: string | null
+          sent_via?: string
+          status?: string
+          template_language?: string | null
+          template_name?: string | null
+          type: string
+          updated_at?: string
+        }
+        Update: {
+          ack?: number | null
+          activity_id?: string | null
+          body?: string | null
+          channel_session_id?: string
+          contact_id?: string
+          conversation_id?: string
+          created_at?: string
+          delivered_at?: string | null
+          direction?: string
+          error_code?: string | null
+          error_message?: string | null
+          external_id?: string | null
+          id?: string
+          media_derived_status?: string | null
+          media_derived_text?: string | null
+          media_mime?: string | null
+          media_size_bytes?: number | null
+          media_storage_path?: string | null
+          media_url?: string | null
+          metadata?: Json
+          organization_id?: string
+          read_at?: string | null
+          sent_at?: string
+          sent_by_user_id?: string | null
+          sent_via?: string
+          status?: string
+          template_language?: string | null
+          template_name?: string | null
+          type?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "messages_activity_id_fkey"
+            columns: ["activity_id"]
+            isOneToOne: false
+            referencedRelation: "crm_lead_activities"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "messages_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "messages_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "messages_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "messages_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      meta_templates: {
+        Row: {
+          category: string | null
+          components: Json
+          contract_hash: string
+          created_at: string
+          id: string
+          language: string
+          name: string
+          organization_id: string
+          parameter_format: string
+          quality_score: string | null
+          rejected_reason: string | null
+          status: string
+          synced_at: string
+          updated_at: string
+          waba_id: string
+        }
+        Insert: {
+          category?: string | null
+          components: Json
+          contract_hash: string
+          created_at?: string
+          id?: string
+          language: string
+          name: string
+          organization_id: string
+          parameter_format?: string
+          quality_score?: string | null
+          rejected_reason?: string | null
+          status: string
+          synced_at?: string
+          updated_at?: string
+          waba_id: string
+        }
+        Update: {
+          category?: string | null
+          components?: Json
+          contract_hash?: string
+          created_at?: string
+          id?: string
+          language?: string
+          name?: string
+          organization_id?: string
+          parameter_format?: string
+          quality_score?: string | null
+          rejected_reason?: string | null
+          status?: string
+          synced_at?: string
+          updated_at?: string
+          waba_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "meta_templates_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      metrics: {
+        Row: {
+          created_at: string
+          id: string
+          labels: Json
+          name: string
+          organization_id: string | null
+          value: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          labels?: Json
+          name: string
+          organization_id?: string | null
+          value: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          labels?: Json
+          name?: string
+          organization_id?: string | null
+          value?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "metrics_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      nuvemshop_products: {
+        Row: {
+          available_qty: number
+          created_at: string
+          description: string | null
+          external_id: string
+          id: string
+          image_url: string | null
+          last_updated_at: string
+          organization_id: string
+          payload: Json
+          price_cents: number
+          rag_chunk_count: number
+          rag_indexed_at: string | null
+          title: string
+          updated_at: string
+          url: string | null
+        }
+        Insert: {
+          available_qty?: number
+          created_at?: string
+          description?: string | null
+          external_id: string
+          id?: string
+          image_url?: string | null
+          last_updated_at: string
+          organization_id: string
+          payload?: Json
+          price_cents: number
+          rag_chunk_count?: number
+          rag_indexed_at?: string | null
+          title: string
+          updated_at?: string
+          url?: string | null
+        }
+        Update: {
+          available_qty?: number
+          created_at?: string
+          description?: string | null
+          external_id?: string
+          id?: string
+          image_url?: string | null
+          last_updated_at?: string
+          organization_id?: string
+          payload?: Json
+          price_cents?: number
+          rag_chunk_count?: number
+          rag_indexed_at?: string | null
+          title?: string
+          updated_at?: string
+          url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nuvemshop_products_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      orders: {
+        Row: {
+          contact_id: string | null
+          created_at: string
+          currency: string
+          customer_external_id: string | null
+          external_id: string
+          external_provider: string
+          fulfillment_status: string | null
+          id: string
+          is_anonymized: boolean
+          ordered_at: string
+          organization_id: string
+          payload: Json
+          payment_method: string | null
+          status: string
+          total_cents: number
+          tracking_code: string | null
+          updated_at: string
+          updated_at_remote: string | null
+        }
+        Insert: {
+          contact_id?: string | null
+          created_at?: string
+          currency?: string
+          customer_external_id?: string | null
+          external_id: string
+          external_provider: string
+          fulfillment_status?: string | null
+          id?: string
+          is_anonymized?: boolean
+          ordered_at: string
+          organization_id: string
+          payload?: Json
+          payment_method?: string | null
+          status: string
+          total_cents: number
+          tracking_code?: string | null
+          updated_at?: string
+          updated_at_remote?: string | null
+        }
+        Update: {
+          contact_id?: string | null
+          created_at?: string
+          currency?: string
+          customer_external_id?: string | null
+          external_id?: string
+          external_provider?: string
+          fulfillment_status?: string | null
+          id?: string
+          is_anonymized?: boolean
+          ordered_at?: string
+          organization_id?: string
+          payload?: Json
+          payment_method?: string | null
+          status?: string
+          total_cents?: number
+          tracking_code?: string | null
+          updated_at?: string
+          updated_at_remote?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "orders_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      org_memory_entries: {
+        Row: {
+          body: string
+          created_at: string
+          created_by: string | null
+          id: string
+          organization_id: string
+          proposal_id: string | null
+          source: string
+          status: string
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          organization_id: string
+          proposal_id?: string | null
+          source: string
+          status?: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          organization_id?: string
+          proposal_id?: string | null
+          source?: string
+          status?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "org_memory_entries_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "org_memory_entries_proposal_id_fkey"
+            columns: ["proposal_id"]
+            isOneToOne: false
+            referencedRelation: "flywheel_distiller_proposals"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      org_memory_pointers: {
+        Row: {
+          organization_id: string
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          organization_id: string
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          organization_id?: string
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "org_memory_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: true
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "org_memory_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "org_memory_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      org_memory_versions: {
+        Row: {
+          content: string
+          created_at: string
+          created_by: string | null
+          id: string
+          organization_id: string
+          version_number: number
+        }
+        Insert: {
+          content: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          organization_id: string
+          version_number: number
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          organization_id?: string
+          version_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "org_memory_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      organizations: {
+        Row: {
+          ai_budget_cents: number | null
+          cnpj: string | null
+          created_at: string
+          created_by: string | null
+          display_name: string
+          dpo_email: string | null
+          id: string
+          legal_name: string
+          locale: string
+          media_retention_days: number
+          onboarded_at: string | null
+          onboarding_state: Json
+          privacy_policy_url: string | null
+          rate_limit_rps: number
+          redacted_at: string | null
+          settings: Json
+          slug: string
+          status: string
+          suspended_at: string | null
+          suspended_by: string | null
+          suspended_reason: string | null
+          timezone: string
+          updated_at: string
+        }
+        Insert: {
+          ai_budget_cents?: number | null
+          cnpj?: string | null
+          created_at?: string
+          created_by?: string | null
+          display_name: string
+          dpo_email?: string | null
+          id?: string
+          legal_name: string
+          locale?: string
+          media_retention_days?: number
+          onboarded_at?: string | null
+          onboarding_state?: Json
+          privacy_policy_url?: string | null
+          rate_limit_rps?: number
+          redacted_at?: string | null
+          settings?: Json
+          slug: string
+          status?: string
+          suspended_at?: string | null
+          suspended_by?: string | null
+          suspended_reason?: string | null
+          timezone?: string
+          updated_at?: string
+        }
+        Update: {
+          ai_budget_cents?: number | null
+          cnpj?: string | null
+          created_at?: string
+          created_by?: string | null
+          display_name?: string
+          dpo_email?: string | null
+          id?: string
+          legal_name?: string
+          locale?: string
+          media_retention_days?: number
+          onboarded_at?: string | null
+          onboarding_state?: Json
+          privacy_policy_url?: string | null
+          rate_limit_rps?: number
+          redacted_at?: string | null
+          settings?: Json
+          slug?: string
+          status?: string
+          suspended_at?: string | null
+          suspended_by?: string | null
+          suspended_reason?: string | null
+          timezone?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      outbound_copies: {
+        Row: {
+          channel_session_id: string
+          id: string
+          normalized_hash: string
+          normalized_text: string
+          organization_id: string
+          sent_at: string
+        }
+        Insert: {
+          channel_session_id: string
+          id?: string
+          normalized_hash: string
+          normalized_text: string
+          organization_id: string
+          sent_at?: string
+        }
+        Update: {
+          channel_session_id?: string
+          id?: string
+          normalized_hash?: string
+          normalized_text?: string
+          organization_id?: string
+          sent_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "outbound_copies_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "outbound_copies_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pacing_ledger: {
+        Row: {
+          channel_session_id: string
+          id: string
+          organization_id: string
+          sent_at: string
+        }
+        Insert: {
+          channel_session_id: string
+          id?: string
+          organization_id: string
+          sent_at?: string
+        }
+        Update: {
+          channel_session_id?: string
+          id?: string
+          organization_id?: string
+          sent_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pacing_ledger_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pacing_ledger_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      platform_admins: {
+        Row: {
+          granted_at: string
+          granted_by: string
+          mfa_required: boolean
+          reason: string
+          revoke_reason: string | null
+          revoked_at: string | null
+          revoked_by: string | null
+          scope: string
+          user_id: string
+        }
+        Insert: {
+          granted_at?: string
+          granted_by: string
+          mfa_required?: boolean
+          reason: string
+          revoke_reason?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
+          scope?: string
+          user_id: string
+        }
+        Update: {
+          granted_at?: string
+          granted_by?: string
+          mfa_required?: boolean
+          reason?: string
+          revoke_reason?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
+          scope?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      playbook_pointers: {
+        Row: {
+          layer: string
+          organization_id: string | null
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          layer: string
+          organization_id?: string | null
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          layer?: string
+          organization_id?: string | null
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "playbook_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "playbook_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "playbook_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      playbook_versions: {
+        Row: {
+          content: string
+          created_at: string
+          id: string
+          layer: string
+          organization_id: string | null
+        }
+        Insert: {
+          content: string
+          created_at?: string
+          id?: string
+          layer: string
+          organization_id?: string | null
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          id?: string
+          layer?: string
+          organization_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "playbook_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      promise_table_pointers: {
+        Row: {
+          organization_id: string
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          organization_id: string
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          organization_id?: string
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "promise_table_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "promise_table_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "promise_table_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      promise_table_versions: {
+        Row: {
+          created_at: string
+          id: string
+          organization_id: string
+          values: Json
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          organization_id: string
+          values: Json
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          organization_id?: string
+          values?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "promise_table_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      reentry_knob_pointers: {
+        Row: {
+          organization_id: string
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          organization_id: string
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          organization_id?: string
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reentry_knob_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: true
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reentry_knob_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "reentry_knob_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      reentry_knob_versions: {
+        Row: {
+          created_at: string
+          id: string
+          knobs: Json
+          organization_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          knobs: Json
+          organization_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          knobs?: Json
+          organization_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reentry_knob_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      reentry_template_pointers: {
+        Row: {
+          organization_id: string
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          organization_id: string
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          organization_id?: string
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reentry_template_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: true
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reentry_template_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "reentry_template_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      reentry_template_versions: {
+        Row: {
+          created_at: string
+          id: string
+          organization_id: string
+          variants: string[]
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          organization_id: string
+          variants: string[]
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          organization_id?: string
+          variants?: string[]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reentry_template_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      send_ledger: {
+        Row: {
+          body_hash: string
+          contact_id: string | null
+          created_at: string
+          crm_message_id: string | null
+          id: string
+          job_id: string
+          last_error: string | null
+          organization_id: string
+          seq: number
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          body_hash: string
+          contact_id?: string | null
+          created_at?: string
+          crm_message_id?: string | null
+          id?: string
+          job_id: string
+          last_error?: string | null
+          organization_id: string
+          seq: number
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          body_hash?: string
+          contact_id?: string | null
+          created_at?: string
+          crm_message_id?: string | null
+          id?: string
+          job_id?: string
+          last_error?: string | null
+          organization_id?: string
+          seq?: number
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "send_ledger_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "send_ledger_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "job_queue"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "send_ledger_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      skill_activations: {
+        Row: {
+          created_at: string
+          id: string
+          job_id: string | null
+          organization_id: string
+          skill_name: string
+          skill_version_id: string | null
+          trigger: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          organization_id: string
+          skill_name: string
+          skill_version_id?: string | null
+          trigger: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          organization_id?: string
+          skill_name?: string
+          skill_version_id?: string | null
+          trigger?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "skill_activations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "skill_activations_skill_version_id_fkey"
+            columns: ["skill_version_id"]
+            isOneToOne: false
+            referencedRelation: "skill_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      skill_pointers: {
+        Row: {
+          name: string
+          organization_id: string | null
+          updated_at: string
+          version_id: string
+        }
+        Insert: {
+          name: string
+          organization_id?: string | null
+          updated_at?: string
+          version_id: string
+        }
+        Update: {
+          name?: string
+          organization_id?: string | null
+          updated_at?: string
+          version_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "skill_pointers_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "skill_pointers_version_id_fkey"
+            columns: ["version_id"]
+            isOneToOne: false
+            referencedRelation: "skill_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      skill_versions: {
+        Row: {
+          body: string
+          created_at: string
+          description: string
+          forked_from_version_id: string | null
+          id: string
+          manifest: Json
+          matcher: Json
+          name: string
+          organization_id: string | null
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          description: string
+          forked_from_version_id?: string | null
+          id?: string
+          manifest?: Json
+          matcher?: Json
+          name: string
+          organization_id?: string | null
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          description?: string
+          forked_from_version_id?: string | null
+          id?: string
+          manifest?: Json
+          matcher?: Json
+          name?: string
+          organization_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "skill_versions_forked_from_version_id_fkey"
+            columns: ["forked_from_version_id"]
+            isOneToOne: false
+            referencedRelation: "skill_versions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "skill_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      storage_redaction_queue: {
+        Row: {
+          attempts: number
+          bucket: string
+          enqueued_at: string
+          error_message: string | null
+          id: string
+          object_path: string
+          organization_id: string
+          processed_at: string | null
+          request_id: string | null
+          status: string
+        }
+        Insert: {
+          attempts?: number
+          bucket: string
+          enqueued_at?: string
+          error_message?: string | null
+          id?: string
+          object_path: string
+          organization_id: string
+          processed_at?: string | null
+          request_id?: string | null
+          status?: string
+        }
+        Update: {
+          attempts?: number
+          bucket?: string
+          enqueued_at?: string
+          error_message?: string | null
+          id?: string
+          object_path?: string
+          organization_id?: string
+          processed_at?: string | null
+          request_id?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "storage_redaction_queue_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "storage_redaction_queue_request_id_fkey"
+            columns: ["request_id"]
+            isOneToOne: false
+            referencedRelation: "lgpd_requests"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      system_update_runs: {
+        Row: {
+          dispatched_at: string
+          finished_at: string | null
+          from_version: string
+          id: string
+          last_step: string | null
+          log_tail: string
+          requested_by: string | null
+          status: string
+          to_version: string
+        }
+        Insert: {
+          dispatched_at?: string
+          finished_at?: string | null
+          from_version?: string
+          id?: string
+          last_step?: string | null
+          log_tail?: string
+          requested_by?: string | null
+          status?: string
+          to_version?: string
+        }
+        Update: {
+          dispatched_at?: string
+          finished_at?: string | null
+          from_version?: string
+          id?: string
+          last_step?: string | null
+          log_tail?: string
+          requested_by?: string | null
+          status?: string
+          to_version?: string
+        }
+        Relationships: []
+      }
+      system_version: {
+        Row: {
+          agent_last_seen_at: string | null
+          changelog_raw: string
+          compare_failed: boolean
+          current_sha: string
+          current_version: string
+          has_known_release: boolean
+          id: number
+          latest_version: string
+          off_release: boolean
+          update_requested_at: string | null
+          update_requested_by: string | null
+          updated_at: string
+        }
+        Insert: {
+          agent_last_seen_at?: string | null
+          changelog_raw?: string
+          compare_failed?: boolean
+          current_sha?: string
+          current_version?: string
+          has_known_release?: boolean
+          id?: number
+          latest_version?: string
+          off_release?: boolean
+          update_requested_at?: string | null
+          update_requested_by?: string | null
+          updated_at?: string
+        }
+        Update: {
+          agent_last_seen_at?: string | null
+          changelog_raw?: string
+          compare_failed?: boolean
+          current_sha?: string
+          current_version?: string
+          has_known_release?: boolean
+          id?: number
+          latest_version?: string
+          off_release?: boolean
+          update_requested_at?: string | null
+          update_requested_by?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      tenant_integrations: {
+        Row: {
+          created_at: string
+          expires_at: string | null
+          id: string
+          last_health_check_at: string | null
+          last_sync_at: string | null
+          oauth_access_token_encrypted: string
+          oauth_refresh_token_encrypted: string | null
+          organization_id: string
+          provider: string
+          scopes: string[]
+          status: string
+          status_reason: string | null
+          store_metadata: Json
+          updated_at: string
+          webhook_path_token: string
+          webhook_secret_encrypted: string
+          webhook_subscriptions: Json
+        }
+        Insert: {
+          created_at?: string
+          expires_at?: string | null
+          id?: string
+          last_health_check_at?: string | null
+          last_sync_at?: string | null
+          oauth_access_token_encrypted: string
+          oauth_refresh_token_encrypted?: string | null
+          organization_id: string
+          provider: string
+          scopes?: string[]
+          status?: string
+          status_reason?: string | null
+          store_metadata?: Json
+          updated_at?: string
+          webhook_path_token?: string
+          webhook_secret_encrypted: string
+          webhook_subscriptions?: Json
+        }
+        Update: {
+          created_at?: string
+          expires_at?: string | null
+          id?: string
+          last_health_check_at?: string | null
+          last_sync_at?: string | null
+          oauth_access_token_encrypted?: string
+          oauth_refresh_token_encrypted?: string | null
+          organization_id?: string
+          provider?: string
+          scopes?: string[]
+          status?: string
+          status_reason?: string | null
+          store_metadata?: Json
+          updated_at?: string
+          webhook_path_token?: string
+          webhook_secret_encrypted?: string
+          webhook_subscriptions?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tenant_integrations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_organizations: {
+        Row: {
+          accepted_at: string | null
+          created_at: string
+          id: string
+          invited_at: string | null
+          invited_by: string | null
+          organization_id: string
+          revoked_at: string | null
+          role: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          accepted_at?: string | null
+          created_at?: string
+          id?: string
+          invited_at?: string | null
+          invited_by?: string | null
+          organization_id: string
+          revoked_at?: string | null
+          role: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          accepted_at?: string | null
+          created_at?: string
+          id?: string
+          invited_at?: string | null
+          invited_by?: string | null
+          organization_id?: string
+          revoked_at?: string | null
+          role?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "user_organizations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_recovery_codes: {
+        Row: {
+          code_hash: string
+          created_at: string
+          id: string
+          used_at: string | null
+          used_ip: unknown | null
+          user_id: string
+        }
+        Insert: {
+          code_hash: string
+          created_at?: string
+          id?: string
+          used_at?: string | null
+          used_ip?: unknown | null
+          user_id: string
+        }
+        Update: {
+          code_hash?: string
+          created_at?: string
+          id?: string
+          used_at?: string | null
+          used_ip?: unknown | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      watchdog_cursors: {
+        Row: {
+          consumer: string
+          last_created_at: string
+          last_event_id: string
+          updated_at: string
+        }
+        Insert: {
+          consumer: string
+          last_created_at?: string
+          last_event_id?: string
+          updated_at?: string
+        }
+        Update: {
+          consumer?: string
+          last_created_at?: string
+          last_event_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      webhook_events_log: {
+        Row: {
+          archived_at: string | null
+          attempts: number
+          channel_session_id: string | null
+          error_message: string | null
+          event_type: string | null
+          external_id: string | null
+          headers: Json | null
+          http_method: string
+          id: string
+          organization_id: string | null
+          payload_parsed: Json | null
+          processed_at: string | null
+          provider: string
+          raw_body: string
+          received_at: string
+          signature_header: string | null
+          status: string
+          valid_signature: boolean | null
+          webhook_path_token: string | null
+        }
+        Insert: {
+          archived_at?: string | null
+          attempts?: number
+          channel_session_id?: string | null
+          error_message?: string | null
+          event_type?: string | null
+          external_id?: string | null
+          headers?: Json | null
+          http_method?: string
+          id?: string
+          organization_id?: string | null
+          payload_parsed?: Json | null
+          processed_at?: string | null
+          provider?: string
+          raw_body: string
+          received_at?: string
+          signature_header?: string | null
+          status?: string
+          valid_signature?: boolean | null
+          webhook_path_token?: string | null
+        }
+        Update: {
+          archived_at?: string | null
+          attempts?: number
+          channel_session_id?: string | null
+          error_message?: string | null
+          event_type?: string | null
+          external_id?: string | null
+          headers?: Json | null
+          http_method?: string
+          id?: string
+          organization_id?: string | null
+          payload_parsed?: Json | null
+          processed_at?: string | null
+          provider?: string
+          raw_body?: string
+          received_at?: string
+          signature_header?: string | null
+          status?: string
+          valid_signature?: boolean | null
+          webhook_path_token?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "webhook_events_log_channel_session_id_fkey"
+            columns: ["channel_session_id"]
+            isOneToOne: false
+            referencedRelation: "channel_sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      webhook_sources: {
+        Row: {
+          created_at: string
+          created_by_user_id: string | null
+          default_pipeline_id: string
+          default_stage_id: string
+          field_map: Json
+          id: string
+          is_active: boolean
+          kind: string
+          last_change_actor_kind: string | null
+          last_change_at: string | null
+          last_received_at: string | null
+          name: string
+          organization_id: string
+          path_token: string
+          redirect_to: string | null
+          secret_encrypted: string | null
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by_user_id?: string | null
+          default_pipeline_id: string
+          default_stage_id: string
+          field_map?: Json
+          id?: string
+          is_active?: boolean
+          kind?: string
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          last_received_at?: string | null
+          name: string
+          organization_id: string
+          path_token: string
+          redirect_to?: string | null
+          secret_encrypted?: string | null
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by_user_id?: string | null
+          default_pipeline_id?: string
+          default_stage_id?: string
+          field_map?: Json
+          id?: string
+          is_active?: boolean
+          kind?: string
+          last_change_actor_kind?: string | null
+          last_change_at?: string | null
+          last_received_at?: string | null
+          name?: string
+          organization_id?: string
+          path_token?: string
+          redirect_to?: string | null
+          secret_encrypted?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "webhook_sources_default_pipeline_id_fkey"
+            columns: ["default_pipeline_id"]
+            isOneToOne: false
+            referencedRelation: "crm_pipelines"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "webhook_sources_default_stage_id_fkey"
+            columns: ["default_stage_id"]
+            isOneToOne: false
+            referencedRelation: "crm_stages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "webhook_sources_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+    }
+    Views: {
+      ai_provider_credentials_safe: {
+        Row: {
+          api_key_last4: string | null
+          created_at: string | null
+          created_by: string | null
+          id: string | null
+          is_active: boolean | null
+          label: string | null
+          models_available: string[] | null
+          organization_id: string | null
+          provider: string | null
+          updated_at: string | null
+          validated_at: string | null
+          validation_error: string | null
+        }
+        Insert: {
+          api_key_last4?: string | null
+          created_at?: string | null
+          created_by?: string | null
+          id?: string | null
+          is_active?: boolean | null
+          label?: string | null
+          models_available?: string[] | null
+          organization_id?: string | null
+          provider?: string | null
+          updated_at?: string | null
+          validated_at?: string | null
+          validation_error?: string | null
+        }
+        Update: {
+          api_key_last4?: string | null
+          created_at?: string | null
+          created_by?: string | null
+          id?: string | null
+          is_active?: boolean | null
+          label?: string | null
+          models_available?: string[] | null
+          organization_id?: string | null
+          provider?: string | null
+          updated_at?: string | null
+          validated_at?: string | null
+          validation_error?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_provider_credentials_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+    }
+    Functions: {
+      activate_kb_version: {
+        Args: { p_agent_id: string; p_version_id: string }
+        Returns: undefined
+      }
+      binary_quantize: {
+        Args: { "": string } | { "": unknown }
+        Returns: unknown
+      }
+      citext: {
+        Args: { "": boolean } | { "": string } | { "": unknown }
+        Returns: string
+      }
+      citext_hash: {
+        Args: { "": string }
+        Returns: number
+      }
+      citextin: {
+        Args: { "": unknown }
+        Returns: string
+      }
+      citextout: {
+        Args: { "": string }
+        Returns: unknown
+      }
+      citextrecv: {
+        Args: { "": unknown }
+        Returns: string
+      }
+      citextsend: {
+        Args: { "": string }
+        Returns: string
+      }
+      emit_event: {
+        Args: {
+          p_entity_id: string
+          p_entity_kind: string
+          p_event_type: string
+          p_metadata?: Json
+          p_organization_id?: string
+          p_payload?: Json
+        }
+        Returns: string
+      }
+      fn_agent_tool_usage: {
+        Args: { p_agent_id: string; p_organization_id: string; p_since: string }
+        Returns: {
+          ultima_vez: string
+          em_teste: number
+          falhas: number
+          total: number
+          tool_name: string
+        }[]
+      }
+      fn_atrito_jaccard: {
+        Args: { a: string; b: string }
+        Returns: number
+      }
+      fn_atrito_metrics: {
+        Args: {
+          p_abandono_horas?: number
+          p_espera_horas?: number
+          p_from: string
+          p_org: string
+          p_repeticao_min?: number
+          p_to: string
+        }
+        Returns: Json
+      }
+      fn_attendant_metrics: {
+        Args: { p_from: string; p_org: string; p_owner?: string; p_to: string }
+        Returns: Json
+      }
+      fn_can_view_conversation: {
+        Args: { p_assigned_to_user_id: string; p_org: string }
+        Returns: boolean
+      }
+      fn_can_view_lead: {
+        Args: { p_org: string; p_owner_user_id: string }
+        Returns: boolean
+      }
+      fn_claim_due_followup_enrollments: {
+        Args: { p_lease_seconds: number; p_limit: number }
+        Returns: {
+          agent_id: string | null
+          attempts: number
+          cancel_reason: string | null
+          claimed_until: string | null
+          completed_at: string | null
+          contact_id: string
+          conversation_id: string | null
+          current_node_id: string
+          id: string
+          last_error: string | null
+          max_attempts: number
+          next_eval_at: string | null
+          organization_id: string
+          outcome: string | null
+          pointer_id: string
+          started_at: string
+          status: string
+          steps_taken: number
+          updated_at: string
+          version_id: string
+        }[]
+      }
+      fn_conversation_assign: {
+        Args: {
+          p_conversation_id: string
+          p_enforce_expected?: boolean
+          p_expected_assignee?: string
+          p_organization_id: string
+          p_reason: string
+          p_to_user_id: string
+        }
+        Returns: {
+          active_agent_set_at: string | null
+          active_ai_agent_id: string | null
+          active_intent: string | null
+          assigned_at: string | null
+          assigned_to_user_id: string | null
+          assignee_kind: string | null
+          bot_silenced_until: string | null
+          channel: string
+          channel_session_id: string
+          contact_id: string
+          created_at: string
+          group_chat_id: string | null
+          id: string
+          is_group: boolean
+          last_handoff_at: string | null
+          last_handoff_reason: string | null
+          last_inbound_at: string | null
+          last_message_at: string | null
+          last_message_preview: string | null
+          last_outbound_at: string | null
+          metadata: Json
+          organization_id: string
+          rag_review_status: string | null
+          snooze_until: string | null
+          snoozed_at: string | null
+          snoozed_by_user_id: string | null
+          status: string
+          status_changed_at: string
+          tags: string[]
+          unread_count_for_assignee: number
+          updated_at: string
+          usable_for_rag: boolean
+          usable_for_rag_marked_at: string | null
+          usable_for_rag_marked_by: string | null
+        }[]
+      }
+      fn_decrypt_oauth: {
+        Args: { ciphertext: string }
+        Returns: string
+      }
+      fn_encrypt_oauth: {
+        Args: { plaintext: string }
+        Returns: string
+      }
+      fn_is_platform_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      fn_lgpd_cascade_redact_contact: {
+        Args: {
+          p_contact_id: string
+          p_organization_id: string
+          p_request_id: string
+        }
+        Returns: Json
+      }
+      fn_log_event: {
+        Args: {
+          p_event_type: string
+          p_organization_id: string
+          p_payload?: Json
+        }
+        Returns: string
+      }
+      fn_mark_conversation_message: {
+        Args: {
+          p_at: string
+          p_conv: string
+          p_direction: string
+          p_preview: string
+        }
+        Returns: undefined
+      }
+      fn_member_role_in_org: {
+        Args: { p_org: string; p_user: string }
+        Returns: string
+      }
+      fn_publish_ai_agent_version: {
+        Args: { p_agent_id: string; p_org_id: string; p_version_id: string }
+        Returns: {
+          version_id: string
+          previous_version_id: string
+          published_at: string
+          agent_id: string
+        }[]
+      }
+      fn_publish_followup_flow_version: {
+        Args: {
+          p_created_by: string
+          p_graph: Json
+          p_org: string
+          p_pointer: string
+        }
+        Returns: string
+      }
+      fn_role_at_least: {
+        Args: { p_min: string; p_org: string }
+        Returns: boolean
+      }
+      fn_upsert_wa_contact: {
+        Args: {
+          p_chat_id: string
+          p_kind: string
+          p_lid: string
+          p_notify: string
+          p_org: string
+          p_phone: string
+        }
+        Returns: string
+      }
+      fn_upsert_wa_conversation: {
+        Args: { p_contact: string; p_org: string; p_session: string }
         Returns: string
       }
       fn_user_org_ids: {
@@ -1624,5 +7023,4 @@ export const Constants = {
     },
   },
 } as const
-
 

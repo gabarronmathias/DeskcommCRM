@@ -316,7 +316,7 @@ export async function runModelCall(
       : callConfig.apiKey;
     deps.log?.info("sarah latency: model request started", {
       ...toolFields, provider: callConfig.provider, model: callModel, purpose,
-      reasoning_effort: callModel === "gpt-6.1-terra" ? input.reasoningEffort ?? "low" : null,
+      reasoning_effort: (callModel === "gpt-6.1-terra" || callModel === "gpt-6-luna") ? input.reasoningEffort ?? "low" : null,
     });
     const requestStartedAt = Date.now();
     let stepStartedAt = requestStartedAt;
@@ -333,7 +333,7 @@ export async function runModelCall(
       ...(callConfig.provider === "openai" ? {
         providerOptions: {
           openai: {
-            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: (input.reasoningEffort ?? "low") as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", reasoningMode: "standard" as const } : {}),
+            ...((callModel === "gpt-6.1-terra" || callModel === "gpt-6-luna") ? { reasoningEffort: (input.reasoningEffort ?? "low") as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", reasoningMode: "standard" as const } : {}),
             promptCacheKey,
             promptCacheOptions: { mode: "explicit" as const, ttl: "30m" as const },
           },
@@ -501,7 +501,7 @@ export async function runModelCall(
     provider: effectiveConfig.provider,
     model: effectiveModel,
     purpose,
-    reasoning_effort: effectiveModel === "gpt-6.1-terra" ? input.reasoningEffort ?? "low" : null,
+    reasoning_effort: (effectiveModel === "gpt-6.1-terra" || effectiveModel === "gpt-6-luna") ? input.reasoningEffort ?? "low" : null,
     prompt_cache_mode: effectiveConfig.provider === "openai" ? "explicit" : null,
     prompt_cache_ttl: effectiveConfig.provider === "openai" ? "30m" : null,
     cache_hit: usage.cacheReadTokens > 0,

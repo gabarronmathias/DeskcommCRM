@@ -22,7 +22,7 @@ export interface PublishedAgentConfig {
   systemPrompt: string;
   provider: string;
   model: string;
-  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
+  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
   credentialId: string | null;
   maxSteps: number;
   historyMessageWindow: number;
@@ -124,8 +124,8 @@ const SELECT_AGENT_CONFIG_COLUMNS = `a.id as agent_id,
             v.created_by as version_created_by,
             a.created_by as agent_created_by`;
 
-type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-const REASONING_EFFORTS = new Set<ReasoningEffort>(['minimal', 'low', 'medium', 'high', 'xhigh']);
+type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+const REASONING_EFFORTS = new Set<ReasoningEffort>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 function isReasoningEffort(value: string | null): value is ReasoningEffort {
   return value !== null && REASONING_EFFORTS.has(value as ReasoningEffort);
 }
