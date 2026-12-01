@@ -41,7 +41,8 @@ interface TabItem {
 const TABS: TabItem[] = [
   { label: "Visão Geral", href: "", disabled: false },
   { label: "Saúde", href: "/health", disabled: false },
-  { label: "Equipe", href: "/team", disabled: true },
+  { label: "Equipe", href: "/members", disabled: false },
+  { label: "Sarah / LLM", href: "/sarah", disabled: false },
   { label: "Uso", href: "/usage", disabled: true },
 ];
 
@@ -113,3 +114,4 @@ export default async function TenantDetailLayout({
     </div>
   );
 }
+

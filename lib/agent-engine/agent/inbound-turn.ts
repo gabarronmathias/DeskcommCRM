@@ -2306,6 +2306,7 @@ export async function runAgentTurn(
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
+            reasoningEffort: agentConfig.reasoningEffort ?? undefined,
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),
@@ -2360,6 +2361,7 @@ export async function runAgentTurn(
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
+            reasoningEffort: agentConfig.reasoningEffort ?? undefined,
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),

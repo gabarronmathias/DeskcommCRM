@@ -5,6 +5,7 @@ import { chaveDePlataforma } from "@/lib/ai/runtime/agent";
 import { versionCreateSchema } from "@/lib/ai/agents/validation";
 import { operationSchema, sarahSettingsSchema } from "./schema";
 import { resolveSarahProvider, type SarahProviderModel } from "./sarah-provider";
+import { IDS_DE_PROVEDOR } from "@/lib/ai/pontos/provedores";
 
 const CHOPPERIA_ID = "20e9decd-4c08-4363-a080-e088e1357ffd";
 const CHOPPERIA_META_PHONE_NUMBER_ID = "1173046102563059";
@@ -80,8 +81,6 @@ function buildFoodservicePrompt(input: {
   ].filter(Boolean).join("\n\n");
 }
 
-const SUPPORTED_PROVIDER_IDS = ["anthropic", "openai", "google", "openrouter", "alibaba"];
-
 /** Cria ou atualiza somente a versão draft da Sarah, sempre no tenant informado. */
 export async function provisionSarahDraft(
   admin: SupabaseClient,
@@ -134,7 +133,7 @@ export async function provisionSarahDraft(
   }
 
   const providerIds = [...new Set([
-    ...SUPPORTED_PROVIDER_IDS,
+    ...IDS_DE_PROVEDOR,
     ...(typeof record(record(settings).llm).provider === "string" ? [String(record(record(settings).llm).provider)] : []),
   ])];
   const { data: credential, error: credentialError } = await admin.from("ai_provider_credentials")
@@ -285,4 +284,5 @@ export async function publishSarahDraft(
   if (!result.ok) return { ok: false, error: "O fluxo normal de publicação recusou a versão da Sarah." };
   return { ok: true, state: await readSarahAgentState(admin, input.organizationId) };
 }
+
 

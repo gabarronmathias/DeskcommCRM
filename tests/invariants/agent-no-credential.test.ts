@@ -1,5 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import pg from "pg";
+
+// Este teste verifica somente o tratamento de falha por ausência de credencial.
+// O bridge Foodservice tem testes próprios; isolá-lo evita dependência de rede
+// externa ao executar o turno contra o PostgreSQL efêmero.
+vi.mock("@/lib/agent-engine/agent/athos-bridge-handler", () => ({
+  tryHandleAthosOrderBridge: vi.fn().mockResolvedValue(null),
+}));
 
 /**
  * Fase 4B (robustez BYOK) — turno SEM credencial nenhuma (nem env, nem BYOK).

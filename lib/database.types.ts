@@ -379,6 +379,7 @@ export type Database = {
           operator_tool_ids: string[]
           organization_id: string
           provider: string
+          reasoning_effort: string | null
           published_at: string | null
           split_max_chars: number
           split_messages: boolean
@@ -413,6 +414,7 @@ export type Database = {
           operator_tool_ids?: string[]
           organization_id: string
           provider: string
+          reasoning_effort?: string | null
           published_at?: string | null
           split_max_chars?: number
           split_messages?: boolean
@@ -447,6 +449,7 @@ export type Database = {
           operator_tool_ids?: string[]
           organization_id?: string
           provider?: string
+          reasoning_effort?: string | null
           published_at?: string | null
           split_max_chars?: number
           split_messages?: boolean

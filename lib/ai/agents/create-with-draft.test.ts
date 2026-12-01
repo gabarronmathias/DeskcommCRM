@@ -45,6 +45,8 @@ describe("createAgentWithDraft", () => {
         system_prompt: "Você é Sarah, atendente de pedidos Foodservice.",
         provider: "anthropic",
         model: "claude-sonnet",
+        reasoning_effort: null,
+        multimodal_input: true,
         credential_id: null,
         tool_ids: ["crm_search_food_products", "crm_request_human_handoff"],
         channel_session_id: "channel-1",
@@ -62,13 +64,14 @@ describe("createAgentWithDraft", () => {
         operator_enabled: false,
         operator_model: null,
         operator_tool_ids: [],
-        pipeline_ids: [],
+        pipeline_ids: ["00000000-0000-0000-0000-000000000321"],
       },
     });
 
     expect(result).toMatchObject({ ok: true, versionNumber: 1 });
     expect(inserts).toHaveLength(2);
     expect(inserts.map((item) => item.values.organization_id)).toEqual([orgId, orgId]);
-    expect(inserts[1]?.values).toMatchObject({ status: "draft", agent_id: result.ok ? result.agentId : null });
+    expect(inserts[1]?.values).toMatchObject({ status: "draft", multimodal_input: true, pipeline_ids: ["00000000-0000-0000-0000-000000000321"], agent_id: result.ok ? result.agentId : null });
   });
 });
+

@@ -147,3 +147,4 @@ describe("baseline.sql — a varredura de anon é o último bloco", () => {
     expect(posicoesDe(prosa, GRANT_PARA_ANON)).toEqual([]);
   });
 });
+

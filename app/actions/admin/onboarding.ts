@@ -412,7 +412,7 @@ export async function goToOnboardingStep(organizationId: string, rawStep: unknow
 export async function activateFoodservice(organizationId: string) {
   const { user } = await requirePlatformAdmin();
   const admin = createAdminClient();
-  const [orgResult, productsResult, agentsResult, memoryResult, metaChannels] = await Promise.all([
+  const [orgResult, productsResult, agentsResult, memoryResult, metaChannels, tenantAdmins] = await Promise.all([
     admin.from("organizations").select("id,display_name,settings,onboarding_state,onboarded_at").eq("id", organizationId).maybeSingle(),
     admin.from("food_products").select("id", { count: "exact", head: true }).eq("organization_id", organizationId).eq("is_available", true),
     admin.from("ai_agents").select("id", { count: "exact", head: true }).eq("organization_id", organizationId).not("published_version_id", "is", null),
@@ -420,8 +420,11 @@ export async function activateFoodservice(organizationId: string) {
     listSelectableChannels(admin, organizationId)
       .then((channels) => channels.filter((channel) => channel.provider === "meta_cloud" && channel.status === "WORKING"))
       .catch(() => []),
+    admin.from("user_organizations").select("id", { count: "exact", head: true })
+      .eq("organization_id", organizationId).eq("role", "admin").not("accepted_at", "is", null).is("revoked_at", null),
   ]);
   if (!orgResult.data) return { ok: false as const, error: "Empresa não encontrada." };
+  if ((tenantAdmins.count ?? 0) < 1) return { ok: false as const, error: "Adicione ao menos um administrador ativo ao tenant antes de concluir o onboarding." };
   const settings = record(orgResult.data.settings);
   const food = record(settings.foodservice);
   const setup = record(record(orgResult.data.onboarding_state).foodservice_setup);
@@ -483,3 +486,4 @@ export async function activateFoodservice(organizationId: string) {
   revalidatePath(`/admin/tenants/${organizationId}/onboarding`);
   return { ok: true as const };
 }
+

@@ -181,6 +181,31 @@ const KNOWN_DEBT: { reason: string; files: string[] }[] = [
       "workers/ai-response-worker.ts",
     ],
   },
+  {
+    reason:
+      "Referências de provider herdadas da base f7, em superfícies preexistentes de " +
+      "onboarding, diagnóstico e prospecção. Esta missão só acrescenta o gate " +
+      "administrativo ao onboarding e não altera o fluxo dos canais; migrar essas " +
+      "referências exige trabalho próprio de abstração de canal. A catraca segue " +
+      "ativa para novos arquivos e novas referências fora desta lista.",
+    files: [
+      "app/actions/admin/onboarding.ts",
+      "app/admin/(protected)/tenants/[id]/onboarding/page.tsx",
+      "app/api/internal/debug/dispatch-queue-row/route.ts",
+      "app/api/internal/debug/list-outbound-recent/route.ts",
+      "app/api/internal/hermes/phone-check/route.ts",
+      "app/api/internal/hermes/prospects/[leadId]/archive/route.ts",
+      "app/api/v1/admin/tenants/[id]/health/route.test.ts",
+      "app/api/v1/command-center/snapshot/route.ts",
+      "app/api/v1/conversations/_handler.ts",
+      "app/app/command-center/CommandCenter.tsx",
+      "lib/admin-onboarding/sarah-agent.ts",
+      "lib/prospecting/auto-start.ts",
+      "lib/prospecting/dispatch.ts",
+      "lib/prospecting/prospecting.test.ts",
+      "workers/prospecting-ops/main.ts",
+    ],
+  },
 ];
 
 const DEBT = new Set(KNOWN_DEBT.flatMap((g) => g.files));

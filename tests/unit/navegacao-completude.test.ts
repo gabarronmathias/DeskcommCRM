@@ -105,3 +105,4 @@ describe("completude da navegação", () => {
     expect(semJustificativa).toEqual([]);
   });
 });
+

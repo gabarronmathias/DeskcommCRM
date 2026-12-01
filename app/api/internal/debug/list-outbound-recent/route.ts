@@ -43,7 +43,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const contactById = new Map();
   const leadByContactId = new Map();
   if (contactIds.length > 0) {
-    const { data: contacts } = await admin.from("contacts").select("id, phone_number, display_name, push_name").in("id", contactIds);
+    const { data: contacts } = await admin.from("contacts").select("id, phone_number").in("id", contactIds);
     for (const c of contacts ?? []) contactById.set(c.id, c);
     const { data: leads } = await admin.from("crm_leads").select("id, title, contact_id, custom_fields").in("contact_id", contactIds);
     for (const l of leads ?? []) leadByContactId.set(l.contact_id, l);
@@ -54,7 +54,6 @@ export async function GET(request: NextRequest): Promise<Response> {
     const cf = (l?.custom_fields ?? {}) as Record<string, unknown>;
     return {
       at: m.created_at,
-      contact_name: c?.push_name || c?.display_name || null,
       contact_phone: c?.phone_number || null,
       lead_id: l?.id ?? null,
       lead_title: l?.title ?? null,
@@ -68,3 +67,4 @@ export async function GET(request: NextRequest): Promise<Response> {
   });
   return ok({ count: out.length, since, messages: out }, { requestId });
 }
+

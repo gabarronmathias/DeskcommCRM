@@ -336,6 +336,15 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     minRole: "manager",
     sidebar: true,
   },
+  {
+    href: "/app/integrations/nuvemshop",
+    label: "Nuvemshop",
+    description: "Conecte a loja Nuvemshop para sincronizar pedidos e dados da operação.",
+    icon: PuzzlePiece,
+    group: "canais",
+    minRole: "admin",
+    sidebar: true,
+  },
 
   // ---- Análise — olhar o sistema funcionando ----
   {
@@ -500,3 +509,4 @@ export function hubSections(
 export function searchable(isPlatformAdmin: boolean, role: Role | null): NavDestination[] {
   return NAV_DESTINATIONS.filter((d) => canSee(d, isPlatformAdmin, role));
 }
+
