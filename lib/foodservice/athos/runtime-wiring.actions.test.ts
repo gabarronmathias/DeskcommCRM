@@ -85,7 +85,7 @@ describe('Sarah foodservice structured actions', () => {
     const sodaId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';
     fixture.catalog = {
       ...fixture.catalog,
-      products: [...fixture.catalog.products, {
+      products: [...fixture.catalog.products.filter((product) => product.id !== '9d6e20a1-f611-4c9d-8d83-36a9889a9d72'), {
         id: sodaId,
         categoryId: 'drinks',
         name: 'Guaraná 2L',
@@ -122,6 +122,7 @@ describe('Sarah foodservice structured actions', () => {
     expect(result).toMatchObject({
       ok: true,
       data: {
+        recommendation_rules_present: true,
         cart_context: { product_ids: [pizzaId], subtotal_cents: 11490 },
         recommendations: [{
           rule_id: 'rule-pizza-soda',
@@ -129,6 +130,47 @@ describe('Sarah foodservice structured actions', () => {
           trigger_product_id: pizzaId,
           product: { id: sodaId, name: 'Guaraná 2L', price_cents: 1200, available: true },
         }],
+      },
+    });
+  });
+
+  it('returns real catalog candidates even when the tenant has no recommendation rules', async () => {
+    const pizzaId = fixture.catalog.products[0]!.id;
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products.filter((product) => product.id !== '9d6e20a1-f611-4c9d-8d83-36a9889a9d72'), {
+        id: '9d6e20a1-f611-4c9d-8d83-36a9889a9d72',
+        categoryId: 'drinks',
+        name: 'Guaraná 2L',
+        slug: 'guarana-2l',
+        priceCents: 1200,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+      recommendationRules: [],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: pizzaId,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'recommend_products', query: 'Guaraná' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        total: 1,
+        recommendation_rules_present: false,
+        cart_context: { product_ids: [pizzaId], subtotal_cents: 11490 },
+        products: [{ id: '9d6e20a1-f611-4c9d-8d83-36a9889a9d72', name: 'Guaraná 2L', price_cents: 1200, available: true }],
+        recommendations: [],
       },
     });
   });

@@ -153,6 +153,7 @@ export async function runFoodserviceAction(
         total: matches.length,
         products: matches.map(({ product }) => toProductData(product.id)),
         ...(action.action === 'recommend_products' ? {
+          recommendation_rules_present: relevantRules.length > 0,
           cart_context: {
             product_ids: [...cartProductIds],
             subtotal_cents: subtotalCents,
