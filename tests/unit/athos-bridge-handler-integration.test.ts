@@ -89,12 +89,15 @@ vi.mock('../../lib/supabase/admin', () => ({
             slug: 'pizza-tropical-grande', description: null, emoji: null, price_cents: 11490,
             organization_id: baseDeps.organizationId, is_available: true,
           }],
+          food_recommendation_rules: [],
           food_modifier_groups: [],
           food_modifiers: [],
         };
         const query = {
           eq: (column: string, value: unknown) => { filters[column] = value; return query; },
           in: (column: string, values: readonly unknown[]) => { filters[column] = values; return query; },
+          order: () => query,
+          range: () => query,
           then: (resolve: (value: { data: unknown; error: null }) => unknown) => {
             const rows = (rowsByTable[table] ?? []).filter((row) =>
               Object.entries(filters).every(([column, value]) =>

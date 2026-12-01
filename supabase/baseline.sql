@@ -16538,11 +16538,6 @@ grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uui
 --
 -- Both models support reasoning.effort none/low/medium/high/xhigh/max. Keep
 -- minimal accepted for legacy model versions already stored by this CRM.
-alter table public.ai_agent_versions
-  drop constraint if exists ai_agent_versions_reasoning_effort_check;
-alter table public.ai_agent_versions
-  add constraint ai_agent_versions_reasoning_effort_check
-  check (reasoning_effort is null or reasoning_effort in ('none','minimal','low','medium','high','xhigh','max'));
 
 insert into public.ai_models
   (provider, model_id, display_name, description, context_window,
@@ -16676,6 +16671,1295 @@ revoke all on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, 
 grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) to authenticated;
 
 notify pgrst, 'reload schema';
+
+
+-- ---- Apêndices de migrations posteriores ----
+-- ---- 20260904000000_prospecting_campaign_filter ----
+-- Filtro de campanha na fila de prospecção outbound.
+--
+-- Contexto: a fila herdada do foodservice foi preenchida com leads de
+-- openstreetmap antes de existir a campanha curada `gb-foodservice-sjc-2026-09`
+-- (enviada para Casa Faísca no smoke test). Sem um discriminador de campanha,
+-- o claim da RPC pega o mais antigo entre todos os `status='pending'`,
+-- incluindo os 12 OSM legados.
+--
+-- Solução: o claim aceita um `p_campaign` opcional. Quando fornecido, só
+-- considera rows onde `metadata->>'campaign' = p_campaign`. Quando nulo,
+-- mantém o comportamento legado (claim cego). Os 12 OSM são marcados com
+-- `metadata.campaign = 'gb-osm-archive-2026-08'` por uma migration/rota
+-- separada — preservados para auditoria, inelegíveis para a campanha atual.
+--
+-- A função de opt-out e a de cancel de followup por inbound passam a cobrir
+-- `manual_curated` além de `google_places` (paridade de tratamento entre as
+-- duas fontes curadas de prospecção outbound).
+
+create or replace function public.fn_claim_prospecting_outbound(
+  p_org uuid,
+  p_limit integer,
+  p_campaign text
+)
+returns setof public.prospecting_outbound_queue
+language sql
+volatile
+security definer
+set search_path to 'public', 'pg_temp'
+as $$
+  with candidates as (
+    select q.id
+      from public.prospecting_outbound_queue q
+     where q.organization_id = p_org
+       and q.status = 'pending'
+       and q.scheduled_for <= now()
+       and (p_campaign is null or q.metadata->>'campaign' = p_campaign)
+     order by q.scheduled_for, q.created_at
+     limit greatest(1, least(coalesce(p_limit, 1), 20))
+     for update skip locked
+  )
+  update public.prospecting_outbound_queue q
+     set status = 'processing', claimed_at = now(),
+         attempts = q.attempts + 1, updated_at = now()
+   where q.id in (select id from candidates)
+  returning q.*;
+$$;
+
+revoke execute on function public.fn_claim_prospecting_outbound(uuid, integer, text)
+  from public, anon, authenticated;
+grant execute on function public.fn_claim_prospecting_outbound(uuid, integer, text)
+  to service_role;
+
+-- Paridade manual_curated na função de cancel de followup por inbound.
+create or replace function public.fn_cancel_prospecting_followup_on_inbound()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $$
+begin
+  if new.direction = 'inbound' then
+    update public.prospecting_outbound_queue
+       set status = 'cancelled', error_code = 'replied',
+           error_message = null, updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.contact_id
+       and kind = 'followup'
+       and status in ('pending', 'processing');
+
+    update public.crm_leads
+       set custom_fields = jsonb_set(
+             jsonb_set(coalesce(custom_fields, '{}'::jsonb),
+                       '{last_reply_at}',
+                       to_jsonb(coalesce(new.sent_at, now())), true),
+             '{next_followup_at}', 'null'::jsonb, true
+           ),
+           last_activity_at = coalesce(new.sent_at, now()),
+           updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.contact_id
+       and source in ('google_places', 'manual_curated');
+
+    insert into public.crm_lead_activities
+      (organization_id, lead_id, contact_id, source_module, source_id, type, payload, metadata, performed_at)
+    select l.organization_id, l.id, l.contact_id, 'prospecting', new.id,
+           'prospecting_reply_received',
+           jsonb_build_object('conversation_id', new.conversation_id, 'message_id', new.id),
+           jsonb_build_object('source', l.source, 'outcome', 'followup_cancelled'),
+           coalesce(new.sent_at, now())
+      from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.contact_id
+       and l.source in ('google_places', 'manual_curated');
+  end if;
+  return new;
+end;
+$$;
+
+-- Paridade manual_curated no opt-out.
+create or replace function public.fn_apply_prospecting_opt_out()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $$
+begin
+  if new.is_blocked and not old.is_blocked and exists (
+    select 1 from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.id
+       and l.source in ('google_places', 'manual_curated')
+  ) then
+    update public.contacts
+       set tags = array(select distinct x from unnest(coalesce(tags, '{}'::text[]) || array['nao-contatar']) x),
+           updated_at = now()
+     where id = new.id and organization_id = new.organization_id;
+
+    update public.crm_leads
+       set tags = array(select distinct x from unnest(coalesce(tags, '{}'::text[]) || array['nao-contatar']) x),
+           custom_fields = jsonb_set(
+             jsonb_set(coalesce(custom_fields, '{}'::jsonb),
+                       '{opt_out}', 'true'::jsonb, true),
+             '{next_followup_at}', 'null'::jsonb, true
+           ),
+           updated_at = now()
+     where organization_id = new.organization_id and contact_id = new.id;
+
+    update public.prospecting_outbound_queue
+       set status = 'cancelled', error_code = 'opt_out',
+           error_message = null, updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.id
+       and status in ('pending', 'processing');
+
+    update public.followup_enrollments
+       set status = 'cancelled', outcome = 'opted_out',
+           cancel_reason = 'contact_is_blocked',
+           next_eval_at = null, claimed_until = null,
+           completed_at = now(), updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.id
+       and status in ('active', 'waiting_reply', 'paused_handoff', 'paused_manual');
+
+    insert into public.crm_lead_activities
+      (organization_id, lead_id, contact_id, source_module, type, payload, metadata)
+    select l.organization_id, l.id, l.contact_id, 'prospecting', 'prospecting_opt_out',
+           jsonb_build_object('reason', 'explicit_do_not_contact'),
+           jsonb_build_object('source', l.source, 'outcome', 'automations_cancelled')
+      from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.id
+       and l.source in ('google_places', 'manual_curated');
+  end if;
+  return new;
+end;
+$$;
+
+notify pgrst, 'reload schema';
+
+
+-- ---- 20260904130000_pause_480graus_revert_paizzani ----
+-- ============================================================================
+-- 2026-09-04 13:00 — Pausa de 480 Graus e reversão do estado Paizzani
+--
+-- Contexto (ver reports):
+--   - Paizzani autoresponder foi tratado como reply humano:
+--     last_reply_at preenchido, follow-up D+2 cancelado, Sarah tentou
+--     responder e falhou (WAHA session "default" não existe).
+--   - 480 Graus ainda é pending na campanha gb-foodservice-sjc-2026-09.
+--     DEVE ser pausada até a correção do autoresponder ser deployada e
+--     certificada.
+--
+-- Este script é AUDITÁVEL e não destrutivo:
+--   1. 480 Graus: queue row marcada como `cancelled` com reason
+--      `manual_pause_awaiting_autoresponder_fix` (mantém o histórico).
+--   2. Paizzani: reverte last_reply_at e next_followup_at no lead,
+--      e ressuscita a follow-up que foi cancelada com `error_code='replied'`.
+--   3. Não toca em messages (preserva o inbound + a tentativa failed de Sarah).
+--   4. Idempotente — pode ser re-executado sem efeito.
+-- ============================================================================
+
+-- 1) PAUSAR 480 Graus
+UPDATE prospecting_outbound_queue
+SET status = 'cancelled',
+    error_code = 'manual_pause_awaiting_autoresponder_fix',
+    error_message = 'Pausado manualmente em 2026-09-04 até certificação do fix de autoresponder.',
+    updated_at = now()
+WHERE id = '6c2dfab9-ab01-4dcb-9f02-c78167ea6c0a'
+  AND status IN ('pending', 'processing');
+
+-- 2) REVERTER Paizzani
+-- 2a) Reverter last_reply_at e next_followup_at no lead (custom_fields).
+UPDATE crm_leads cl
+SET custom_fields = jsonb_set(
+  jsonb_set(
+    cl.custom_fields,
+    '{last_reply_at}',
+    'null'::jsonb
+  ),
+  '{next_followup_at}',
+    'null'::jsonb
+)
+FROM prospecting_outbound_queue q
+WHERE q.id = 'bb9d09a3-9e30-4936-9880-75513af9da32'
+  AND q.lead_id = cl.id
+  AND q.metadata->>'campaign' = 'gb-foodservice-sjc-2026-09';
+
+-- 2b) Ressuscitar a follow-up D+2 que foi cancelada com reason='replied'
+UPDATE prospecting_outbound_queue
+SET status = 'pending',
+    error_code = NULL,
+    error_message = NULL,
+    scheduled_for = COALESCE(NULLIF(scheduled_for, NULL), now() + interval '48 hours'),
+    updated_at = now()
+WHERE lead_id IN (
+    SELECT lead_id FROM prospecting_outbound_queue
+    WHERE id = 'bb9d09a3-9e30-4936-9880-75513af9da32'
+  )
+  AND kind = 'followup'
+  AND status = 'cancelled'
+  AND error_code = 'replied';
+
+-- ---- 20260904130001_cleanup_hermes_e2e_fixtures ----
+-- ============================================================================
+-- 2026-09-04 13:00:01 — Cleanup dos fixtures do E2E Hermes em
+-- gb-hermes-integration-test e gb-hermes-integration-test-other.
+--
+-- Contexto: o E2E de integração Hermes ↔ DeskcommCRM (commit 65da2d09
+-- em produção) criou 3 prospects de teste:
+--   - C1 (campaign=gb-hermes-integration-test): STATUS=created → pending
+--   - C2 (campaign=gb-hermes-integration-test-other): STATUS=created → pending
+--   - C3 (campaign=gb-hermes-integration-test): STATUS=created → pending
+--   - C-INV (phone inválido): rejeitado pelo validador (sem row criada)
+--   - C1-DUP (mesmo sourceId): rejected por dedupe
+--
+-- O dispatcher FILTRA por activeCampaign() (gb-foodservice-sjc-2026-09), então
+-- as rows de teste NUNCA serão despachadas para WhatsApp real. Esta migration
+-- é limpeza AUDITÁVEL, não destrutiva: marca as rows como `cancelled` com
+-- reason `cleanup_hermes_e2e_fixture` e mantém o histórico.
+--
+-- A migration é IDEMPOTENTE — pode rodar mais de uma vez sem efeito colateral.
+-- ============================================================================
+
+-- Marca as queue rows de teste como cancelled (auditável)
+UPDATE prospecting_outbound_queue q
+SET status = 'cancelled',
+    error_code = 'cleanup_hermes_e2e_fixture',
+    error_message = 'E2E Hermes 2026-09-04 — cleanup do fixture ' || q.kind || ' da campanha de teste.',
+    updated_at = now()
+WHERE q.metadata->>'campaign' IN ('gb-hermes-integration-test', 'gb-hermes-integration-test-other')
+  AND q.status IN ('pending', 'processing');
+
+-- Reverte o prospecting_status dos leads de teste para fora do estado 'queued'
+-- (para futuras listagens não mostrarem como se o robô estivesse prestes a
+-- mandar mensagem). Mantém o histórico de inbound/outbound em messages.
+UPDATE crm_leads cl
+SET custom_fields = jsonb_set(
+  cl.custom_fields,
+  '{prospecting_status}',
+  '"archived"'
+)
+FROM prospecting_outbound_queue q
+WHERE q.lead_id = cl.id
+  AND q.metadata->>'campaign' IN ('gb-hermes-integration-test', 'gb-hermes-integration-test-other')
+  AND q.status = 'cancelled'
+  AND q.error_code = 'cleanup_hermes_e2e_fixture';
+
+-- Auditoria: registra a operação no event_log somente quando há fixture para
+-- atribuir ao tenant. O entity_id é UUID estável para manter a migration
+-- idempotente; emit_event exige UUID, não uma chave textual.
+DO $$
+DECLARE
+  v_organization_id uuid;
+  v_entity_id constant uuid := '20260904-1300-4000-8000-000000000001';
+BEGIN
+  SELECT q.organization_id
+    INTO v_organization_id
+    FROM prospecting_outbound_queue q
+   WHERE q.metadata->>'campaign' IN ('gb-hermes-integration-test', 'gb-hermes-integration-test-other')
+   LIMIT 1;
+
+  IF v_organization_id IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+         FROM event_log e
+        WHERE e.organization_id = v_organization_id
+          AND e.event_type = 'hermes.e2e_fixtures_cleanup'
+          AND e.entity_kind = 'prospecting_outbound_queue'
+          AND e.entity_id = v_entity_id
+     ) THEN
+    PERFORM emit_event(
+      'hermes.e2e_fixtures_cleanup',
+      'prospecting_outbound_queue',
+      v_entity_id,
+      jsonb_build_object(
+        'campaigns_cleaned', jsonb_build_array('gb-hermes-integration-test', 'gb-hermes-integration-test-other'),
+        'reason', 'cleanup_hermes_e2e_fixture',
+        'cleaned_at', now()
+      ),
+      jsonb_build_object('severity', 'info'),
+      v_organization_id
+    );
+  END IF;
+END;
+$$;
+
+
+-- ---- 20260905173000_command_center_controls ----
+-- Migration 20260905173000 — GB Command Center: controles operacionais
+-- Cria tabela singleton (1 linha por org) com flags de pausa.
+-- O dispatcher consulta ANTES de cada envio. NAO bypassa regras (campaign,
+-- business hours, daily limit, checkPhoneExists continuam hard).
+--
+-- Observacao: usa os helpers RLS ja existentes neste banco:
+-- fn_user_org_ids(), fn_is_platform_admin() e fn_role_at_least().
+
+CREATE TABLE IF NOT EXISTS public.command_center_state (
+  organization_id uuid PRIMARY KEY REFERENCES public.organizations(id) ON DELETE CASCADE,
+  prospecting_paused boolean NOT NULL DEFAULT false,
+  outbound_paused boolean NOT NULL DEFAULT false,
+  emergency_stop boolean NOT NULL DEFAULT false,
+  paused_by uuid REFERENCES auth.users(id),
+  paused_reason text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.command_center_state IS
+  'Estado operacional da GB Command Center. 1 linha por org. Flags de pausa: se true, dispatcher no-op.';
+
+ALTER TABLE public.command_center_state ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS command_center_state_select ON public.command_center_state;
+CREATE POLICY command_center_state_select ON public.command_center_state
+  FOR SELECT USING (
+    organization_id IN (SELECT public.fn_user_org_ids())
+    OR public.fn_is_platform_admin()
+  );
+
+DROP POLICY IF EXISTS command_center_state_update ON public.command_center_state;
+CREATE POLICY command_center_state_update ON public.command_center_state
+  FOR UPDATE USING (
+    public.fn_role_at_least(organization_id, 'manager')
+    OR public.fn_is_platform_admin()
+  )
+  WITH CHECK (
+    public.fn_role_at_least(organization_id, 'manager')
+    OR public.fn_is_platform_admin()
+  );
+
+INSERT INTO public.command_center_state (organization_id)
+SELECT id FROM public.organizations WHERE slug = 'gabarron-mathias'
+ON CONFLICT (organization_id) DO NOTHING;
+
+
+-- ---- 20261126131400_0183_restore_organization_id_default_and_pipeline_seed ----
+-- Restore organization UUID generation and the default CRM pipeline seed.
+-- The supported self-hosted baseline defines both; production drift removed them.
+BEGIN;
+
+ALTER TABLE public.organizations
+  ALTER COLUMN id SET DEFAULT gen_random_uuid();
+
+CREATE OR REPLACE FUNCTION public.fn_seed_default_pipeline_for_org()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path TO 'public', 'pg_temp'
+AS $$
+DECLARE
+  v_pipeline_id uuid;
+  v_position numeric := 1000;
+  r record;
+BEGIN
+  INSERT INTO public.crm_pipelines (organization_id, name, slug, is_default, position)
+  VALUES (NEW.id, 'Pedidos', 'pedidos', true, 1000)
+  RETURNING id INTO v_pipeline_id;
+
+  FOR r IN
+    SELECT * FROM (VALUES
+      ('Carrinho abandonado',  'carrinho_abandonado',  false, false),
+      ('Aguardando pagamento', 'aguardando_pagamento', false, false),
+      ('Pago',                 'pago',                 true,  false),
+      ('Em separação',         'em_separacao',         false, false),
+      ('Enviado',              'enviado',              false, false),
+      ('Entregue',             'entregue',             false, false),
+      ('Pós-venda',            'pos_venda',            false, false),
+      ('Cancelado',            'cancelado',            false, true)
+    ) AS t(stage_name, stage_slug, won, lost)
+  LOOP
+    INSERT INTO public.crm_stages (
+      organization_id, pipeline_id, name, slug, position, is_won, is_lost
+    )
+    VALUES (
+      NEW.id, v_pipeline_id, r.stage_name, r.stage_slug, v_position, r.won, r.lost
+    );
+    v_position := v_position + 1000;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+ALTER FUNCTION public.fn_seed_default_pipeline_for_org() OWNER TO postgres;
+GRANT ALL ON FUNCTION public.fn_seed_default_pipeline_for_org() TO anon;
+GRANT ALL ON FUNCTION public.fn_seed_default_pipeline_for_org() TO authenticated;
+GRANT ALL ON FUNCTION public.fn_seed_default_pipeline_for_org() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_seed_default_pipeline_for_org ON public.organizations;
+CREATE TRIGGER trg_seed_default_pipeline_for_org
+  AFTER INSERT ON public.organizations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_seed_default_pipeline_for_org();
+
+COMMIT;
+
+
+-- ---- 20261127150842_0184_food_delivery_fee_policy ----
+-- 0184: cálculo determinístico e tenant-scoped da taxa de entrega.
+create or replace function public.fn_food_delivery_quote(
+  p_policy jsonb,
+  p_service_areas jsonb,
+  p_subtotal_cents bigint,
+  p_city text,
+  p_neighborhood text,
+  p_at timestamptz default now()
+)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path to 'public', 'extensions', 'pg_temp'
+as $$
+declare
+  v_city text;
+  v_neighborhood text;
+  v_blocked text;
+  v_threshold bigint;
+  v_fee bigint;
+  v_local timestamp;
+  v_cutoff time;
+begin
+  if p_policy is null or jsonb_typeof(p_policy) <> 'object' then
+    return jsonb_build_object('eligible',true,'fee_cents',0,'policy_configured',false);
+  end if;
+  if coalesce(p_policy->>'timezone','') <> 'America/Sao_Paulo' then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','policy_invalid');
+  end if;
+  if jsonb_typeof(p_policy->'blocked_neighborhoods') is distinct from 'array'
+     or coalesce(p_policy->>'threshold_cents','') !~ '^[0-9]+$'
+     or coalesce(p_policy->>'up_to_threshold_fee_cents','') !~ '^[0-9]+$'
+     or coalesce(p_policy->>'weekday_before_cutoff_fee_cents','') !~ '^[0-9]+$'
+     or coalesce(p_policy->>'weekday_from_cutoff_fee_cents','') !~ '^[0-9]+$'
+     or coalesce(p_policy->>'weekend_fee_cents','') !~ '^[0-9]+$'
+     or coalesce(p_policy->>'cutoff_local_time','') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','policy_invalid');
+  end if;
+  if nullif(btrim(coalesce(p_city,'')),'') is null
+     or nullif(btrim(coalesce(p_neighborhood,'')),'') is null then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','location_required');
+  end if;
+  v_city := regexp_replace(lower(translate(btrim(p_city),
+    'áàâãäéèêëíìîïóòôõöúùûüç','aaaaaeeeeiiiiooooouuuuc')),'[^a-z0-9]+',' ','g');
+  v_neighborhood := regexp_replace(lower(translate(btrim(p_neighborhood),
+    'áàâãäéèêëíìîïóòôõöúùûüç','aaaaaeeeeiiiiooooouuuuc')),'[^a-z0-9]+',' ','g');
+  if jsonb_typeof(coalesce(p_service_areas,'[]'::jsonb)) <> 'array' or jsonb_array_length(p_service_areas)=0 then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','outside_service_area');
+  end if;
+  if not exists (
+    select 1 from jsonb_array_elements_text(p_service_areas) area(value)
+    where regexp_replace(lower(translate(btrim(area.value),
+      'áàâãäéèêëíìîïóòôõöúùûüç','aaaaaeeeeiiiiooooouuuuc')),'[^a-z0-9]+',' ','g') = v_city
+  ) then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','outside_service_area');
+  end if;
+  for v_blocked in select value from jsonb_array_elements_text(coalesce(p_policy->'blocked_neighborhoods','[]'::jsonb))
+  loop
+    if regexp_replace(lower(translate(btrim(v_blocked),
+      'áàâãäéèêëíìîïóòôõöúùûüç','aaaaaeeeeiiiiooooouuuuc')),'[^a-z0-9]+',' ','g') = v_neighborhood then
+      return jsonb_build_object('eligible',false,'fee_cents',0,'reason','blocked_neighborhood');
+    end if;
+  end loop;
+  v_threshold := (p_policy->>'threshold_cents')::bigint;
+  if p_subtotal_cents < 0 or v_threshold < 0 then
+    return jsonb_build_object('eligible',false,'fee_cents',0,'reason','policy_invalid');
+  end if;
+  if p_subtotal_cents <= v_threshold then
+    v_fee := (p_policy->>'up_to_threshold_fee_cents')::bigint;
+  else
+    v_local := p_at at time zone 'America/Sao_Paulo';
+    if extract(isodow from v_local) in (6,7) then
+      v_fee := (p_policy->>'weekend_fee_cents')::bigint;
+    else
+      v_cutoff := (p_policy->>'cutoff_local_time')::time;
+      if v_local::time >= v_cutoff then
+        v_fee := (p_policy->>'weekday_from_cutoff_fee_cents')::bigint;
+      else
+        v_fee := (p_policy->>'weekday_before_cutoff_fee_cents')::bigint;
+      end if;
+    end if;
+  end if;
+  if v_fee < 0 then return jsonb_build_object('eligible',false,'fee_cents',0,'reason','policy_invalid'); end if;
+  return jsonb_build_object('eligible',true,'fee_cents',v_fee,'policy_configured',true);
+end;
+$$;
+REVOKE EXECUTE ON FUNCTION public.fn_food_delivery_quote(jsonb,jsonb,bigint,text,text,timestamptz)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_food_delivery_quote(jsonb,jsonb,bigint,text,text,timestamptz)
+  TO service_role;
+
+create or replace function public.fn_food_checkout(
+  p_tenant_slug text,
+  p_idempotency_key text,
+  p_session_key text,
+  p_customer_name text,
+  p_phone text,
+  p_fulfillment text,
+  p_payment_method text,
+  p_address_notes text,
+  p_marketing_consent boolean,
+  p_items jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public', 'extensions', 'pg_temp'
+as $$
+declare
+  v_org_id uuid;
+  v_phone text;
+  v_contact_id uuid;
+  v_order_id uuid;
+  v_external_id text;
+  v_total bigint := 0;
+  v_subtotal bigint := 0;
+  v_delivery_fee bigint := 0;
+  v_delivery_policy jsonb;
+  v_service_areas jsonb;
+  v_delivery_enabled boolean := false;
+  v_delivery_policy_required boolean := false;
+  v_legacy_delivery_fee bigint := 0;
+  v_delivery_location jsonb;
+  v_delivery_quote jsonb;
+  v_delivery_city text := '';
+  v_delivery_neighborhood text := '';
+  v_address_notes text := '';
+  v_item jsonb;
+  v_product record;
+  v_qty integer;
+  v_modifier_ids uuid[];
+  v_modifier_count integer;
+  v_matched_modifier_count integer;
+  v_modifier_delta bigint;
+  v_modifier_snapshot jsonb;
+  v_group record;
+  v_group_selected integer;
+  v_rule_id uuid;
+  v_trigger_product_id uuid;
+  v_line_total bigint;
+  v_request_hash bytea;
+  v_request_payload jsonb;
+  v_existing record;
+  v_result jsonb;
+  v_item_seq integer := 0;
+begin
+  if p_idempotency_key is null or length(trim(p_idempotency_key)) < 8 or length(trim(p_idempotency_key)) > 128 then
+    raise exception 'idempotency_key_invalid' using errcode = '22023';
+  end if;
+  if p_session_key is null or length(trim(p_session_key)) < 6 or length(trim(p_session_key)) > 160 then
+    raise exception 'session_key_invalid' using errcode = '22023';
+  end if;
+  if nullif(trim(p_customer_name), '') is null or length(trim(p_customer_name)) > 160 then
+    raise exception 'customer_name_invalid' using errcode = '22023';
+  end if;
+  if lower(trim(p_fulfillment)) not in ('retirada','entrega') then
+    raise exception 'fulfillment_invalid' using errcode = '22023';
+  end if;
+  if lower(trim(p_payment_method)) not in ('pix','cartao','cartão','dinheiro') then
+    raise exception 'payment_method_invalid' using errcode = '22023';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 50 then
+    raise exception 'items_invalid' using errcode = '22023';
+  end if;
+
+  select o.id,
+         o.settings #> '{foodservice,operation,delivery_policy}',
+         coalesce(o.settings #> '{foodservice,operation,service_areas}','[]'::jsonb),
+         coalesce(o.settings #> '{foodservice,operation,delivery_enabled}','false'::jsonb) = 'true'::jsonb,
+         coalesce(o.settings #> '{foodservice,operation,delivery_policy_required}','false'::jsonb) = 'true'::jsonb,
+         case when coalesce(o.settings #>> '{foodservice,operation,delivery_fee_cents}','') ~ '^[0-9]+$'
+           then (o.settings #>> '{foodservice,operation,delivery_fee_cents}')::bigint else 0 end
+    into v_org_id,v_delivery_policy,v_service_areas,v_delivery_enabled,v_delivery_policy_required,v_legacy_delivery_fee
+  from public.organizations o
+  join public.food_commerce_settings s on s.organization_id = o.id
+  where o.slug::text = lower(trim(p_tenant_slug))
+    and o.status = 'active'
+    and s.is_enabled = true;
+  if v_org_id is null then
+    raise exception 'food_tenant_not_found' using errcode = 'P0002';
+  end if;
+
+  v_phone := public.fn_food_normalize_phone(p_phone);
+  v_address_notes := coalesce(p_address_notes, '');
+  if lower(trim(p_fulfillment)) = 'entrega' and left(coalesce(p_address_notes, ''), length('FOOD_DELIVERY_V1:')) = 'FOOD_DELIVERY_V1:' then
+    begin
+      v_delivery_location := substring(p_address_notes from length('FOOD_DELIVERY_V1:') + 1)::jsonb;
+    exception when others then
+      raise exception 'delivery_location_invalid' using errcode = '22023';
+    end;
+    v_delivery_city := coalesce(v_delivery_location->>'city', '');
+    v_delivery_neighborhood := coalesce(v_delivery_location->>'neighborhood', '');
+    v_address_notes := coalesce(v_delivery_location->>'notes', '');
+  end if;
+  v_request_payload := jsonb_build_object(
+    'tenant_slug', lower(trim(p_tenant_slug)),
+    'session_key', trim(p_session_key),
+    'customer_name', trim(p_customer_name),
+    'phone', v_phone,
+    'fulfillment', lower(trim(p_fulfillment)),
+    'payment_method', lower(trim(p_payment_method)),
+    'address_notes', coalesce(p_address_notes, ''),
+    'marketing_consent', coalesce(p_marketing_consent, false),
+    'items', p_items
+  );
+  v_request_hash := digest(convert_to(v_request_payload::text, 'UTF8'), 'sha256');
+
+  perform pg_advisory_xact_lock(hashtextextended(v_org_id::text || ':' || trim(p_idempotency_key), 0));
+  select request_hash, response_body, expires_at into v_existing
+  from public.idempotency_keys
+  where organization_id=v_org_id
+    and key=trim(p_idempotency_key)
+    and endpoint='food_checkout';
+
+  if found and v_existing.expires_at > now() then
+    if v_existing.request_hash <> v_request_hash then
+      raise exception 'idempotency_key_conflict' using errcode='23505';
+    end if;
+    return v_existing.response_body;
+  elsif found then
+    delete from public.idempotency_keys
+    where organization_id=v_org_id
+      and key=trim(p_idempotency_key)
+      and endpoint='food_checkout';
+  end if;
+
+  select c.id into v_contact_id
+  from public.contacts c
+  where c.organization_id=v_org_id
+    and c.phone_number=v_phone
+    and c.is_merged_into is null
+  limit 1;
+
+  if v_contact_id is null then
+    insert into public.contacts (
+      organization_id,name,display_name,phone_number,source,source_metadata
+    ) values (
+      v_org_id,trim(p_customer_name),trim(p_customer_name),v_phone,
+      'food_commerce',
+      jsonb_build_object('tenant_slug',lower(trim(p_tenant_slug)),'first_order_session',trim(p_session_key))
+    )
+    on conflict do nothing
+    returning id into v_contact_id;
+
+    if v_contact_id is null then
+      select c.id into v_contact_id
+      from public.contacts c
+      where c.organization_id=v_org_id
+        and (c.phone_number=v_phone or c.wa_identity='phone:' || v_phone)
+        and c.is_merged_into is null
+      limit 1;
+    end if;
+  else
+    update public.contacts
+      set name=coalesce(name,trim(p_customer_name)),
+          display_name=coalesce(display_name,trim(p_customer_name)),
+          updated_at=now()
+      where id=v_contact_id;
+  end if;
+
+  if v_contact_id is null then
+    raise exception 'contact_resolution_failed';
+  end if;
+
+  if coalesce(p_marketing_consent,false) then
+    update public.contacts
+    set consent=jsonb_set(
+          consent,
+          '{marketing}',
+          jsonb_build_object('granted_at',now(),'source','food_checkout','version','v1'),
+          true
+        ),
+        updated_at=now()
+    where id=v_contact_id;
+  end if;
+
+  v_external_id := trim(p_idempotency_key);
+  insert into public.orders (
+    organization_id,external_id,external_provider,customer_external_id,
+    contact_id,status,total_cents,currency,payment_method,fulfillment_status,
+    payload,ordered_at,updated_at_remote
+  ) values (
+    v_org_id,v_external_id,'deskcomm_food',v_phone,v_contact_id,'pending',0,'BRL',
+    case when lower(trim(p_payment_method)) in ('cartao','cartão') then 'cartao'
+         else lower(trim(p_payment_method)) end,
+    null,
+    jsonb_build_object(
+      'source','food_commerce',
+      'session_key',trim(p_session_key),
+      'fulfillment',lower(trim(p_fulfillment)),
+      'address_notes',coalesce(p_address_notes,''),
+      'marketing_consent_at_checkout',coalesce(p_marketing_consent,false)
+    ),
+    now(),now()
+  ) returning id into v_order_id;
+
+  for v_item in select value from jsonb_array_elements(p_items)
+  loop
+    v_item_seq := v_item_seq + 1;
+
+    begin
+      v_qty := coalesce((v_item->>'quantity')::integer,0);
+    exception when others then
+      raise exception 'item_quantity_invalid:%',v_item_seq using errcode='22023';
+    end;
+    if v_qty < 1 or v_qty > 99 then
+      raise exception 'item_quantity_invalid:%',v_item_seq using errcode='22023';
+    end if;
+
+    begin
+      select p.id,p.name,p.price_cents into v_product
+      from public.food_products p
+      where p.id=(v_item->>'product_id')::uuid
+        and p.organization_id=v_org_id
+        and p.is_available=true;
+    exception when invalid_text_representation then
+      raise exception 'product_id_invalid:%',v_item_seq using errcode='22023';
+    end;
+    if not found then
+      raise exception 'product_not_available:%',v_item_seq using errcode='P0002';
+    end if;
+
+    begin
+      select coalesce(array_agg(x.id order by x.id),'{}'::uuid[]),count(*)
+        into v_modifier_ids,v_modifier_count
+      from (
+        select (value #>> '{}')::uuid as id
+        from jsonb_array_elements(coalesce(v_item->'modifier_ids','[]'::jsonb))
+      ) x;
+    exception when others then
+      raise exception 'modifier_ids_invalid:%',v_item_seq using errcode='22023';
+    end;
+
+    if coalesce(array_length(v_modifier_ids,1),0)
+      <> coalesce((select count(distinct x) from unnest(v_modifier_ids) x),0) then
+      raise exception 'modifier_duplicate:%',v_item_seq using errcode='22023';
+    end if;
+
+    select count(*),coalesce(sum(m.price_delta_cents),0),
+           coalesce(jsonb_agg(jsonb_build_object(
+             'id',m.id,'name',m.name,'group_id',g.id,'group_name',g.name,
+             'price_delta_cents',m.price_delta_cents
+           ) order by g.sort_order,m.sort_order,m.name),'[]'::jsonb)
+      into v_matched_modifier_count,v_modifier_delta,v_modifier_snapshot
+    from public.food_modifiers m
+    join public.food_modifier_groups g
+      on g.id=m.group_id and g.organization_id=m.organization_id
+    where m.organization_id=v_org_id
+      and g.product_id=v_product.id
+      and g.is_active=true
+      and m.is_available=true
+      and m.id=any(v_modifier_ids);
+
+    if v_matched_modifier_count <> v_modifier_count then
+      raise exception 'modifier_not_available:%',v_item_seq using errcode='P0002';
+    end if;
+
+    for v_group in
+      select g.id,g.name,g.min_select,g.max_select,g.is_required
+      from public.food_modifier_groups g
+      where g.organization_id=v_org_id
+        and g.product_id=v_product.id
+        and g.is_active=true
+    loop
+      select count(*) into v_group_selected
+      from public.food_modifiers m
+      where m.organization_id=v_org_id
+        and m.group_id=v_group.id
+        and m.id=any(v_modifier_ids);
+
+      if v_group_selected < greatest(v_group.min_select,case when v_group.is_required then 1 else 0 end)
+         or v_group_selected > v_group.max_select then
+        raise exception 'modifier_group_selection_invalid:%:%',v_item_seq,v_group.name using errcode='22023';
+      end if;
+    end loop;
+
+    v_rule_id := null;
+    v_trigger_product_id := null;
+    if nullif(v_item->>'recommendation_rule_id','') is not null then
+      begin
+        v_rule_id := (v_item->>'recommendation_rule_id')::uuid;
+      exception when invalid_text_representation then
+        raise exception 'recommendation_rule_invalid:%',v_item_seq using errcode='22023';
+      end;
+
+      select r.trigger_product_id into v_trigger_product_id
+      from public.food_recommendation_rules r
+      where r.id=v_rule_id
+        and r.organization_id=v_org_id
+        and r.is_active=true
+        and r.recommended_product_id=v_product.id
+        and r.kind in ('upsell','cross_sell','upgrade','combo','order_bump')
+        and (
+          r.trigger_product_id is null
+          or exists (
+            select 1 from jsonb_array_elements(p_items) source_item
+            where source_item->>'product_id'=r.trigger_product_id::text
+          )
+        );
+      if not found then
+        raise exception 'recommendation_rule_invalid:%',v_item_seq using errcode='22023';
+      end if;
+    end if;
+
+    v_line_total := (v_product.price_cents + v_modifier_delta) * v_qty;
+    if v_line_total < 0 then
+      raise exception 'line_total_invalid:%',v_item_seq using errcode='22023';
+    end if;
+    v_total := v_total + v_line_total;
+
+    insert into public.food_order_items (
+      organization_id,order_id,product_id,product_name_snapshot,
+      unit_price_cents,quantity,line_total_cents,selected_modifiers,
+      added_via_recommendation,recommendation_rule_id
+    ) values (
+      v_org_id,v_order_id,v_product.id,v_product.name,
+      v_product.price_cents+v_modifier_delta,v_qty,v_line_total,v_modifier_snapshot,
+      v_rule_id is not null,v_rule_id
+    );
+
+    if v_rule_id is not null then
+      insert into public.food_recommendation_events (
+        organization_id,session_key,rule_id,trigger_product_id,recommended_product_id,
+        order_id,event_type,attributed_revenue_cents,metadata
+      ) values (
+        v_org_id,trim(p_session_key),v_rule_id,v_trigger_product_id,v_product.id,
+        v_order_id,'purchased',v_line_total,
+        jsonb_build_object('quantity',v_qty,'source','food_checkout')
+      );
+    end if;
+  end loop;
+
+  v_subtotal := v_total;
+  if lower(trim(p_fulfillment)) = 'entrega' then
+    if not v_delivery_enabled then
+      raise exception 'delivery_unavailable:delivery_disabled' using errcode = '22023';
+    end if;
+    if v_delivery_policy_required and v_delivery_policy is null then
+      raise exception 'delivery_unavailable:policy_unconfigured' using errcode = '22023';
+    end if;
+    if v_delivery_policy is not null then
+      v_delivery_quote := public.fn_food_delivery_quote(
+        v_delivery_policy,v_service_areas,v_subtotal,v_delivery_city,v_delivery_neighborhood,now()
+      );
+      if coalesce((v_delivery_quote->>'eligible')::boolean,false) = false then
+        raise exception 'delivery_unavailable:%',coalesce(v_delivery_quote->>'reason','location_required') using errcode = '22023';
+      end if;
+      v_delivery_fee := coalesce((v_delivery_quote->>'fee_cents')::bigint,0);
+    else
+      v_delivery_fee := v_legacy_delivery_fee;
+    end if;
+  end if;
+  v_total := v_subtotal + v_delivery_fee;
+  update public.orders
+    set total_cents=v_total,
+        payload=payload || jsonb_build_object(
+          'subtotal_cents',v_subtotal,
+          'delivery_fee_cents',v_delivery_fee,
+          'delivery_city',nullif(v_delivery_city, ''),
+          'delivery_neighborhood',nullif(v_delivery_neighborhood, ''),
+          'address_notes',v_address_notes,
+          'server_calculated_total_cents',v_total
+        ),
+        updated_at=now()
+    where id=v_order_id;
+
+  perform public.emit_event(
+    'order.created','order',v_order_id,
+    jsonb_build_object(
+      'order_id',v_order_id,
+      'contact_id',v_contact_id,
+      'total_cents',v_total,
+      'subtotal_cents',v_subtotal,
+      'delivery_fee_cents',v_delivery_fee,
+      'external_provider','deskcomm_food',
+      'session_key',trim(p_session_key),
+      'fulfillment',lower(trim(p_fulfillment))
+    ),
+    jsonb_build_object('source','food_checkout','idempotency_key',trim(p_idempotency_key)),
+    v_org_id
+  );
+
+  select jsonb_build_object(
+    'order_id',v_order_id,
+    'external_id',v_external_id,
+    'contact_id',v_contact_id,
+    'status','pending',
+    'subtotal_cents',v_subtotal,
+    'delivery_fee_cents',v_delivery_fee,
+    'total_cents',v_total,
+    'currency','BRL'
+  ) into v_result;
+
+  insert into public.idempotency_keys (
+    organization_id,key,endpoint,request_hash,status_code,response_body,expires_at
+  ) values (
+    v_org_id,trim(p_idempotency_key),'food_checkout',v_request_hash,201,v_result,now()+interval '24 hours'
+  );
+
+  return v_result;
+end;
+$$;
+REVOKE EXECUTE ON FUNCTION public.fn_food_checkout(text,text,text,text,text,text,text,text,boolean,jsonb)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_food_checkout(text,text,text,text,text,text,text,text,boolean,jsonb)
+  TO service_role;
+
+
+-- ---- 20261129120000_0185_publish_agent_with_installation_key ----
+-- 0185: a provider key may belong to the installation rather than the tenant.
+-- The normal RPC still requires validated BYOK; only the explicit server RPC
+-- below allows credential_id NULL after the server resolves the provider key.
+create or replace function public.fn_publish_ai_agent_version_core(
+  p_org_id uuid, p_agent_id uuid, p_version_id uuid, p_allow_installation_key boolean
+)
+returns table (agent_id uuid, version_id uuid, previous_version_id uuid, published_at timestamptz)
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_agent record;
+  v_version record;
+  v_credential record;
+  v_session record;
+  v_model_count integer;
+  v_previous_version_id uuid;
+  v_published_at timestamptz := now();
+begin
+  select a.id, a.organization_id, a.published_version_id, a.archived_at into v_agent
+  from public.ai_agents a where a.id = p_agent_id for update;
+  if not found then
+    raise exception 'agent_not_found' using errcode = 'P0001';
+  end if;
+  if v_agent.organization_id <> p_org_id then
+    raise exception 'agent_not_found' using errcode = 'P0001';
+  end if;
+  if v_agent.archived_at is not null then
+    raise exception 'agent_archived' using errcode = 'P0001';
+  end if;
+
+  select v.id, v.organization_id, v.agent_id, v.status, v.provider, v.model,
+         v.credential_id, v.channel_session_id into v_version
+  from public.ai_agent_versions v where v.id = p_version_id for update;
+  if not found then
+    raise exception 'version_not_found' using errcode = 'P0001';
+  end if;
+  if v_version.agent_id <> p_agent_id or v_version.organization_id <> p_org_id then
+    raise exception 'version_not_found' using errcode = 'P0001';
+  end if;
+  if v_version.status not in ('draft', 'superseded') then
+    raise exception 'version_invalid_state' using errcode = 'P0001';
+  end if;
+
+  if v_version.credential_id is null then
+    if not p_allow_installation_key then
+      raise exception 'credential_missing' using errcode = 'P0001';
+    end if;
+  else
+    select c.id, c.organization_id, c.provider, c.is_active, c.validated_at into v_credential
+    from public.ai_provider_credentials c where c.id = v_version.credential_id;
+    if not found or v_credential.organization_id <> p_org_id then
+      raise exception 'credential_not_found' using errcode = 'P0001';
+    end if;
+    if not v_credential.is_active then
+      raise exception 'credential_inactive' using errcode = 'P0001';
+    end if;
+    if v_credential.validated_at is null then
+      raise exception 'credential_not_validated' using errcode = 'P0001';
+    end if;
+    if v_credential.provider <> v_version.provider then
+      raise exception 'credential_provider_mismatch' using errcode = 'P0001';
+    end if;
+  end if;
+
+  select s.id, s.organization_id, s.status into v_session
+  from public.channel_sessions s where s.id = v_version.channel_session_id;
+  if not found or v_session.organization_id <> p_org_id then
+    raise exception 'channel_session_not_found' using errcode = 'P0001';
+  end if;
+  if v_session.status <> 'WORKING' then
+    raise exception 'channel_session_offline' using errcode = 'P0001';
+  end if;
+
+  select count(*) into v_model_count from public.ai_models m
+  where m.provider = v_version.provider and m.model_id = v_version.model and m.deprecated_at is null;
+  if v_model_count = 0 then
+    raise exception 'model_not_found' using errcode = 'P0001';
+  end if;
+
+  v_previous_version_id := v_agent.published_version_id;
+  if v_previous_version_id is not null and v_previous_version_id <> p_version_id then
+    update public.ai_agent_versions set status = 'superseded', superseded_at = v_published_at
+    where id = v_previous_version_id;
+  end if;
+  update public.ai_agent_versions set status = 'published', published_at = v_published_at, superseded_at = null
+  where id = p_version_id;
+  update public.ai_agents set published_version_id = p_version_id, updated_at = v_published_at
+  where id = p_agent_id;
+  return query select p_agent_id, p_version_id, v_previous_version_id, v_published_at;
+end;
+$$;
+
+revoke all on function public.fn_publish_ai_agent_version_core(uuid, uuid, uuid, boolean)
+  from public, anon, authenticated, service_role;
+
+create or replace function public.fn_publish_ai_agent_version(
+  p_org_id uuid, p_agent_id uuid, p_version_id uuid
+)
+returns table (agent_id uuid, version_id uuid, previous_version_id uuid, published_at timestamptz)
+language plpgsql security definer set search_path to 'public'
+as $$
+begin
+  return query select * from public.fn_publish_ai_agent_version_core(p_org_id, p_agent_id, p_version_id, false);
+end;
+$$;
+
+create or replace function public.fn_publish_ai_agent_version_installation_key(
+  p_org_id uuid, p_agent_id uuid, p_version_id uuid
+)
+returns table (agent_id uuid, version_id uuid, previous_version_id uuid, published_at timestamptz)
+language plpgsql security definer set search_path to 'public'
+as $$
+begin
+  return query select * from public.fn_publish_ai_agent_version_core(p_org_id, p_agent_id, p_version_id, true);
+end;
+$$;
+
+revoke execute on function public.fn_publish_ai_agent_version_installation_key(uuid, uuid, uuid)
+  from public, anon, authenticated;
+grant execute on function public.fn_publish_ai_agent_version_installation_key(uuid, uuid, uuid)
+  to service_role;
+comment on function public.fn_publish_ai_agent_version_installation_key(uuid, uuid, uuid) is
+  'Server-only publication for installation-scoped provider keys; server validates key availability before invoking.';
+
+
+
+-- ---- 20261130120000_0186_platform_admin_tenant_governance_sarah ----
+-- Platform Admin tenant recovery and per-version reasoning configuration.
+alter table public.ai_agent_versions
+  add column if not exists reasoning_effort text null
+  check (reasoning_effort is null or reasoning_effort in ('minimal','low','medium','high','xhigh'));
+
+create or replace function public.fn_platform_promote_tenant_admin(
+  p_organization_id uuid,
+  p_user_id uuid,
+  p_confirm boolean
+) returns table (organization_id uuid, user_id uuid, previous_role text, new_role text)
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+declare
+  v_previous text;
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  select uo.role into v_previous
+  from public.user_organizations uo
+  where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+    and uo.accepted_at is not null and uo.revoked_at is null
+  for update;
+  if not found then
+    raise exception 'active_accepted_membership_required' using errcode = 'P0002';
+  end if;
+  update public.user_organizations uo set role = 'admin', updated_at = now()
+    where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+    returning uo.organization_id, uo.user_id, v_previous, uo.role
+      into organization_id, user_id, previous_role, new_role;
+  insert into public.api_audit_log (
+    action, actor_user_id, organization_id, resource_type, resource_id,
+    acting_as_platform_admin, bypassed_rls, metadata
+  ) values (
+    'platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id,
+    'user_organization', p_user_id::text, true, true,
+    jsonb_build_object('role_before', v_previous, 'role_after', 'admin', 'explicit_confirmation', true)
+  );
+  return next;
+end;
+$$;
+revoke all on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+create or replace function public.fn_platform_invite_first_tenant_admin(
+  p_organization_id uuid, p_user_id uuid, p_confirm boolean
+) returns void
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id=p_organization_id and uo.role='admin' and uo.accepted_at is not null and uo.revoked_at is null) then
+    raise exception 'tenant_already_has_active_admin' using errcode = '23505';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id=p_organization_id and uo.user_id=p_user_id) then
+    raise exception 'membership_already_exists_use_promotion' using errcode = '23505';
+  end if;
+  insert into public.user_organizations(user_id, organization_id, role, invited_by, invited_at)
+  values (p_user_id, p_organization_id, 'admin', auth.uid(), now());
+  insert into public.api_audit_log(action, actor_user_id, organization_id, resource_type, resource_id, acting_as_platform_admin, bypassed_rls, metadata)
+  values ('platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id, 'user_organization', p_user_id::text, true, true,
+    jsonb_build_object('role_before', null, 'role_after', 'admin', 'membership_state', 'invited', 'explicit_confirmation', true));
+end;
+$$;
+revoke all on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+
+
+-- ---- 20261130133000_0187_openai_gpt6_terra_luna_catalog ----
+-- OpenAI GPT-6.1 Terra and GPT-6 Luna, verified against the official model
+-- pages and registered for Responses API function calling.
+--
+-- Both models support reasoning.effort none/low/medium/high/xhigh/max. Keep
+-- minimal accepted for legacy model versions already stored by this CRM.
+alter table public.ai_agent_versions
+  drop constraint if exists ai_agent_versions_reasoning_effort_check;
+alter table public.ai_agent_versions
+  add constraint ai_agent_versions_reasoning_effort_check
+  check (reasoning_effort is null or reasoning_effort in ('none','minimal','low','medium','high','xhigh','max'));
+
+insert into public.ai_models
+  (provider, model_id, display_name, description, context_window,
+   input_price_per_million_cents, output_price_per_million_cents,
+   supports_tools, is_default_for_provider, supports_vision, source, metadata)
+values
+  ('openai', 'gpt-6.1-terra', 'GPT-6.1 Terra',
+   'OpenAI GPT-6.1 Terra. Function calling uses the Responses API.',
+   1050000, 100, 500, true, false, true, 'manual',
+   jsonb_build_object(
+     'api_endpoint', 'responses',
+     'function_calling_endpoint', 'responses',
+     'reasoning_effort', jsonb_build_array('none','low','medium','high','xhigh','max'),
+     'prompt_caching', jsonb_build_object('supported', true, 'cached_input_price_cents_per_million', 5, 'cache_write_30m_price_cents_per_million', 125),
+     'verification_source', 'https://developers.openai.com/api/docs/models/gpt-6.1-terra'
+   )),
+  ('openai', 'gpt-6-luna', 'GPT-6 Luna',
+   'OpenAI GPT-6 Luna. Function calling uses the Responses API.',
+   1050000, 10, 50, true, false, true, 'manual',
+   jsonb_build_object(
+     'api_endpoint', 'responses',
+     'function_calling_endpoint', 'responses',
+     'reasoning_effort', jsonb_build_array('none','low','medium','high','xhigh','max'),
+     'prompt_caching', jsonb_build_object('supported', true, 'cached_input_price_cents_per_million', 1, 'cache_write_30m_price_cents_per_million', 12.5),
+     'verification_source', 'https://developers.openai.com/api/docs/models/gpt-6-luna'
+   ))
+on conflict (provider, model_id) do update set
+  display_name = excluded.display_name,
+  description = excluded.description,
+  context_window = excluded.context_window,
+  input_price_per_million_cents = excluded.input_price_per_million_cents,
+  output_price_per_million_cents = excluded.output_price_per_million_cents,
+  supports_tools = excluded.supports_tools,
+  supports_vision = excluded.supports_vision,
+  metadata = public.ai_models.metadata || excluded.metadata;
+
+insert into public.ai_pricing
+  (model, prompt_cents_per_million_tokens, completion_cents_per_million_tokens, notes)
+values
+  ('gpt-6.1-terra', 100, 500, 'OpenAI official model page; Responses API; migration 0187'),
+  ('gpt-6-luna', 10, 50, 'OpenAI official model page; Responses API; migration 0187')
+on conflict (model) do update set
+  prompt_cents_per_million_tokens = excluded.prompt_cents_per_million_tokens,
+  completion_cents_per_million_tokens = excluded.completion_cents_per_million_tokens,
+  notes = excluded.notes,
+  superseded_at = null;
+
+
+
+-- ---- 20261130140000_0188_platform_admin_audit_uuid_fix ----
+-- The role RPCs already update exactly one tenant-scoped membership and then
+-- audit the change. api_audit_log.resource_id is UUID, so passing user_id as
+-- text made the audit INSERT fail and rolled the membership update back.
+create or replace function public.fn_platform_promote_tenant_admin(
+  p_organization_id uuid,
+  p_user_id uuid,
+  p_confirm boolean
+) returns table (organization_id uuid, user_id uuid, previous_role text, new_role text)
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+declare
+  v_previous text;
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  select uo.role into v_previous
+    from public.user_organizations uo
+   where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+     and uo.accepted_at is not null and uo.revoked_at is null
+   for update;
+  if not found then
+    raise exception 'active_accepted_membership_required' using errcode = 'P0002';
+  end if;
+  update public.user_organizations uo set role = 'admin', updated_at = now()
+   where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+   returning uo.organization_id, uo.user_id, v_previous, uo.role
+        into organization_id, user_id, previous_role, new_role;
+  insert into public.api_audit_log (
+    action, actor_user_id, organization_id, resource_type, resource_id,
+    acting_as_platform_admin, bypassed_rls, metadata
+  ) values (
+    'platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id,
+    'user_organization', p_user_id, true, true,
+    jsonb_build_object('role_before', v_previous, 'role_after', 'admin', 'explicit_confirmation', true)
+  );
+  return next;
+end;
+$$;
+revoke all on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+create or replace function public.fn_platform_invite_first_tenant_admin(
+  p_organization_id uuid, p_user_id uuid, p_confirm boolean
+) returns void
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id = p_organization_id and uo.role = 'admin' and uo.accepted_at is not null and uo.revoked_at is null) then
+    raise exception 'tenant_already_has_active_admin' using errcode = '23505';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id = p_organization_id and uo.user_id = p_user_id) then
+    raise exception 'membership_already_exists_use_promotion' using errcode = '23505';
+  end if;
+  insert into public.user_organizations(user_id, organization_id, role, invited_by, invited_at)
+  values (p_user_id, p_organization_id, 'admin', auth.uid(), now());
+  insert into public.api_audit_log (
+    action, actor_user_id, organization_id, resource_type, resource_id,
+    acting_as_platform_admin, bypassed_rls, metadata
+  ) values (
+    'platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id,
+    'user_organization', p_user_id, true, true,
+    jsonb_build_object('role_before', null, 'role_after', 'admin', 'membership_state', 'invited', 'explicit_confirmation', true)
+  );
+end;
+$$;
+revoke all on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+notify pgrst, 'reload schema';
+
 
 
 -- ---- VARREDURA anon: fechamento auto-curativo do baseline ----

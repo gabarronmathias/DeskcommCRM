@@ -122,7 +122,6 @@ import {
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
 import { runFoodserviceAction, type FoodserviceAction } from '../../foodservice/athos/runtime-wiring';
-import { commercialDoctrineForAgent, COMMERCIAL_DOCTRINE_VERSION } from './commercial-doctrine';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -286,7 +285,7 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Busca produtos atuais do catálogo relacionados ao contexto de recomendação e exclui itens que não devem ser sugeridos. Retorna somente dados estruturados do catálogo.',
+    description: 'Consulte esta ferramenta para encontrar candidatos reais do catálogo que combinem com o produto, carrinho, contexto e preferências do cliente. Use seu conhecimento gastronômico geral para raciocinar sobre combinações, mas só recomende produtos que apareçam em products, respeitando preço e disponibilidade retornados. recommendations contém regras comerciais configuradas, quando existirem; lista vazia não impede uma recomendação fundamentada. Se houver muitos candidatos, escolha poucos relevantes e formule a resposta naturalmente. Nunca invente ingrediente, popularidade, promoção ou atributo específico do estabelecimento.',
     inputSchema: z.object({ query: z.string().min(1), exclude_product_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_add_item: {
@@ -987,28 +986,13 @@ export async function runAgentTurn(
       ? { historyLimit: agentConfig.historyMessageWindow, maxTokens: deps.knobs.maxContextTokens }
       : contextKnobs;
 
-  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
-    'select slug from organizations where id = $1 limit 1',
-    [tenantId],
-  );
-  const tenantSlug = tenantRows[0]?.slug ?? null;
-  const commercialDoctrineBlock = commercialDoctrineForAgent(tenantSlug, agentConfig?.agentName ?? null);
-  const isChopperiaSarah = commercialDoctrineBlock !== '';
-  if (isChopperiaSarah) {
-    runLog.info('doutrina comercial aplicada ao runtime da Sarah', {
-      version: COMMERCIAL_DOCTRINE_VERSION,
-    });
-  }
-
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
   // compliance continua à frente, sempre).
   const playbook = await loadPlaybook(
     pool,
     tenantId,
-    agentConfig !== null
-      ? { agentLayer: agentConfig.systemPrompt, ...(isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : {}) }
-      : isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : undefined,
+    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
   );
   // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
   // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
@@ -1039,6 +1023,10 @@ export async function runAgentTurn(
         messageId: input.inboundMessageId,
       })
     : { active: false, startedAt: null, startedByMessageId: null, reset: false };
+  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
+    'select slug from organizations where id = $1 limit 1',
+    [tenantId],
+  );
   const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
   const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
   const openingContext = await getLeadContext(
@@ -1062,6 +1050,8 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  const isChopperiaSarah = tenantRows[0]?.slug === 'chopperia-do-gordo' &&
+    agentConfig?.agentName.trim().toLocaleLowerCase('pt-BR') === 'sarah';
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))

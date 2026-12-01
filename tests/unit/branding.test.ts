@@ -190,6 +190,12 @@ const MARCA_CONGELADA: Record<string, EntradaDeMarca> = {
       "`X-Client-Info` enviado ao Supabase — identifica o cliente nos logs e na telemetria DELES. Não é texto de interface e nunca chega ao usuário",
     marcas: ["deskcomm-crm"],
   },
+  "lib/foodservice/athos/runtime-repository.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "deskcomm_food é o valor persistido em orders.external_provider; renomeá-lo quebraria a identificação e o replay idempotente dos pedidos nativos já gravados",
+    marcas: ["deskcomm_food", "deskcomm_food"],
+  },
   "lib/nuvemshop/config.ts": {
     categoria: "PROTOCOLO",
     motivo:
@@ -207,6 +213,18 @@ const MARCA_CONGELADA: Record<string, EntradaDeMarca> = {
     motivo:
       "o mesmo valor persistido de external_provider usado para impedir que a rota de status altere pedidos pertencentes a outro provedor",
     marcas: ["deskcomm_food"],
+  },
+  "app/api/v1/orders/[id]/status/route.test.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "o teste verifica o contrato persistido de orders.external_provider; remover a constante do teste enfraqueceria a proteção contra alterar pedidos de outro provedor",
+    marcas: ["deskcomm_food"],
+  },
+  "lib/auth/server.impersonation.test.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "o teste verifica o nome do cookie de impersonação já emitido para sessões existentes; o identificador deve ficar idêntico ao contrato do servidor",
+    marcas: ["deskcomm-impersonate", "deskcomm-impersonate"],
   },
 
   // ─── INFRA — cookie/storage/contêiner. Renomear desloga ou perde estado. ───
