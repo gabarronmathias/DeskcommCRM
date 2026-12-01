@@ -77,8 +77,9 @@ export interface RuntimeWiringOutcome {
 
 export type FoodserviceAction =
   | { action: 'search_catalog'; query: string }
+  | { action: 'recommend_products'; query: string; excludeProductIds?: ReadonlyArray<string> }
   | { action: 'get_cart' }
-  | { action: 'add_item'; productId: string; quantity: number; notes?: ReadonlyArray<string> }
+  | { action: 'add_item'; productId: string; quantity: number; notes?: ReadonlyArray<string>; modifierIds?: ReadonlyArray<string> }
   | { action: 'remove_item'; productId: string }
   | { action: 'set_quantity'; productId: string; quantity: number }
   | {
@@ -100,7 +101,7 @@ export async function runFoodserviceAction(
   trustedInboundText = '',
 ): Promise<FoodserviceActionResult> {
   const snapshot = await loadAthosSnapshotFromMetadata(deps);
-  if (action.action === 'search_catalog') {
+  if (action.action === 'search_catalog' || action.action === 'recommend_products') {
     const catalog = await readAthosCatalogForTenant(deps);
     const ranked = searchFoodCatalogProducts({
       products: catalog.products.map((product, sort_order) => ({
@@ -120,11 +121,13 @@ export async function runFoodserviceAction(
       term: action.query,
       availableOnly: true,
     });
+    const excluded = new Set(action.action === 'recommend_products' ? action.excludeProductIds ?? [] : []);
+    const matches = ranked.filter(({ product }) => !excluded.has(product.id));
     return {
       ok: true,
       data: {
-        total: ranked.length,
-        products: ranked.map(({ product: match }) => {
+        total: matches.length,
+        products: matches.map(({ product: match }) => {
           const product = catalog.products.find((candidate) => candidate.id === match.id)!;
           return {
             id: product.id,
@@ -152,12 +155,23 @@ export async function runFoodserviceAction(
     const nextBase = snapshot.state === 'completed' || snapshot.state === 'crm_recorded'
       ? emptyAthosOrderSnapshot()
       : snapshot;
+    const selectedModifierIds = new Set(action.modifierIds ?? []);
+    const knownModifiers = product.modifierGroups.flatMap((group) => group.modifiers);
+    if ([...selectedModifierIds].some((id) => !knownModifiers.some((modifier) => modifier.id === id))) {
+      return { ok: false, error: { code: 'modifier_not_found' } };
+    }
+    for (const group of product.modifierGroups) {
+      const selectedCount = group.modifiers.filter((modifier) => selectedModifierIds.has(modifier.id)).length;
+      if (selectedCount < group.minSelect) return { ok: false, error: { code: 'modifier_selection_required' } };
+      if (selectedCount > group.maxSelect) return { ok: false, error: { code: 'modifier_selection_exceeded' } };
+    }
     const item: AthosCartItem = {
       externalProductId: product.id,
       productName: product.name,
       quantity: action.quantity,
       unitPriceCents: product.priceCents,
-      modifiers: [],
+      modifiers: knownModifiers.filter((modifier) => selectedModifierIds.has(modifier.id))
+        .map((modifier) => ({ name: modifier.name, priceDeltaCents: modifier.priceDeltaCents })),
       ...(action.notes?.length ? { notes: [...new Set(action.notes.map((note) => note.trim()).filter(Boolean))] } : {}),
     };
     const next = await persistAthosSnapshot(deps, {

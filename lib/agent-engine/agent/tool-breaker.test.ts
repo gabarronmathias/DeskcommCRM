@@ -12,6 +12,7 @@ describe('READ_ONLY_TOOLS', () => {
 
   it('foodservice catalog and cart reads are read-only', () => {
     expect(READ_ONLY_TOOLS).toContain('foodservice_search_catalog');
+    expect(READ_ONLY_TOOLS).toContain('foodservice_recommend_products');
     expect(READ_ONLY_TOOLS).toContain('foodservice_read_cart');
   });
 });

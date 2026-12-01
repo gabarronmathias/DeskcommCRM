@@ -284,9 +284,13 @@ export const AGENT_TOOL_DEFS = {
     description: 'Lê os itens e o estado de checkout do carrinho desta conversa.',
     inputSchema: z.object({}).strict(),
   },
+  foodservice_recommend_products: {
+    description: 'Busca produtos atuais do catálogo relacionados ao contexto de recomendação e exclui itens que não devem ser sugeridos. Retorna somente dados estruturados do catálogo.',
+    inputSchema: z.object({ query: z.string().min(1), exclude_product_ids: z.array(z.string().uuid()).optional() }).strict(),
+  },
   foodservice_add_item: {
     description: 'Adiciona produto selecionado pelo ID do catálogo. O servidor valida produto, tenant, preço e quantidade.',
-    inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional() }).strict(),
+    inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
     description: 'Remove produto identificado pelo ID do carrinho.',
@@ -1865,8 +1869,16 @@ export async function runAgentTurn(
     rawTools.foodservice_read_cart = tool({ ...AGENT_TOOL_DEFS.foodservice_read_cart,
       execute: async () => executeFoodserviceAction({ action: 'get_cart' }),
     });
+    rawTools.foodservice_recommend_products = tool({ ...AGENT_TOOL_DEFS.foodservice_recommend_products,
+      execute: async ({ query, exclude_product_ids }) => executeFoodserviceAction({
+        action: 'recommend_products', query, ...(exclude_product_ids ? { excludeProductIds: exclude_product_ids } : {}),
+      }),
+    });
     rawTools.foodservice_add_item = tool({ ...AGENT_TOOL_DEFS.foodservice_add_item,
-      execute: async ({ product_id, quantity, notes }) => executeFoodserviceAction({ action: 'add_item', productId: product_id, quantity, ...(notes ? { notes } : {}) }),
+      execute: async ({ product_id, quantity, notes, modifier_ids }) => executeFoodserviceAction({
+        action: 'add_item', productId: product_id, quantity,
+        ...(notes ? { notes } : {}), ...(modifier_ids ? { modifierIds: modifier_ids } : {}),
+      }),
     });
     rawTools.foodservice_remove_item = tool({ ...AGENT_TOOL_DEFS.foodservice_remove_item,
       execute: async ({ product_id }) => executeFoodserviceAction({ action: 'remove_item', productId: product_id }),

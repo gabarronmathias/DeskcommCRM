@@ -62,6 +62,12 @@ describe('Sarah foodservice structured actions', () => {
   it('returns matching catalog data and records catalog price on cart mutation', async () => {
     const search = await runFoodserviceAction(deps, { action: 'search_catalog', query: 'Portuguesa' });
     expect(search).toMatchObject({ ok: true, data: { total: 1 } });
+    const recommendation = await runFoodserviceAction(deps, {
+      action: 'recommend_products',
+      query: 'Portuguesa',
+      excludeProductIds: ['2e3e4760-467e-4b01-85d3-0b40ffb6cd2c'],
+    });
+    expect(recommendation).toMatchObject({ ok: true, data: { total: 0, products: [] } });
 
     const added = await runFoodserviceAction(deps, {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
@@ -88,6 +94,41 @@ describe('Sarah foodservice structured actions', () => {
 
     expect(result).toEqual({ ok: false, error: { code: 'explicit_confirmation_required' } });
     expect(fixture.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('validates required catalog modifiers and derives their price server-side', async () => {
+    const product = fixture.catalog.products[0]!;
+    const modifierId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{
+        ...product,
+        modifierGroups: [{
+          id: 'e8dce928-9ac7-4a98-b06f-50e825e20a3f',
+          name: 'Borda',
+          minSelect: 1,
+          maxSelect: 1,
+          isRequired: true,
+          modifiers: [{ id: modifierId, name: 'Catupiry', priceDeltaCents: 1000 }],
+        }],
+      }],
+    };
+
+    const missing = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: product.id, quantity: 1,
+    });
+    expect(missing).toEqual({ ok: false, error: { code: 'modifier_selection_required' } });
+
+    const selected = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: product.id, quantity: 1, modifierIds: [modifierId],
+    });
+    expect(selected).toMatchObject({
+      ok: true,
+      data: {
+        subtotal_cents: 12490,
+        cart_items: [{ modifiers: [{ name: 'Catupiry', priceDeltaCents: 1000 }] }],
+      },
+    });
   });
 });
 
