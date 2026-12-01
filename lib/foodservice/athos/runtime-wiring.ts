@@ -123,22 +123,55 @@ export async function runFoodserviceAction(
     });
     const excluded = new Set(action.action === 'recommend_products' ? action.excludeProductIds ?? [] : []);
     const matches = ranked.filter(({ product }) => !excluded.has(product.id));
+    const productById = new Map(catalog.products.map((product) => [product.id, product]));
+    const cartProductIds = new Set(snapshot.cartItems.map((item) => item.externalProductId));
+    const subtotalCents = computeTotalCents(snapshot.cartItems);
+    const relevantRules = action.action === 'recommend_products'
+      ? catalog.recommendationRules
+        .filter((rule) => rule.kind !== 'cart_goal')
+        .filter((rule) => rule.triggerProductId === null || cartProductIds.has(rule.triggerProductId))
+        .filter((rule) => rule.recommendedProductId !== null && !excluded.has(rule.recommendedProductId))
+        .filter((rule) => !cartProductIds.has(rule.recommendedProductId!))
+        .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name))
+      : [];
+    const toProductData = (productId: string) => {
+      const product = productById.get(productId);
+      if (!product) return null;
+      return {
+        id: product.id,
+        name: product.name,
+        category: catalog.categories.find((category) => category.id === product.categoryId)?.name ?? null,
+        description: product.description,
+        price_cents: product.priceCents,
+        available: true,
+        modifier_groups: product.modifierGroups,
+      };
+    };
     return {
       ok: true,
       data: {
         total: matches.length,
-        products: matches.map(({ product: match }) => {
-          const product = catalog.products.find((candidate) => candidate.id === match.id)!;
-          return {
-            id: product.id,
-            name: product.name,
-            category: catalog.categories.find((category) => category.id === product.categoryId)?.name ?? null,
-            description: product.description,
-            price_cents: product.priceCents,
-            available: true,
-            modifier_groups: product.modifierGroups,
-          };
-        }),
+        products: matches.map(({ product }) => toProductData(product.id)),
+        ...(action.action === 'recommend_products' ? {
+          cart_context: {
+            product_ids: [...cartProductIds],
+            subtotal_cents: subtotalCents,
+          },
+          recommendations: relevantRules.flatMap((rule) => {
+            const product = rule.recommendedProductId ? toProductData(rule.recommendedProductId) : null;
+            return product === null ? [] : [{
+              rule_id: rule.id,
+              kind: rule.kind,
+              name: rule.name,
+              trigger_product_id: rule.triggerProductId,
+              threshold_cents: rule.thresholdCents,
+              threshold_met: rule.thresholdCents === null || subtotalCents >= rule.thresholdCents,
+              priority: rule.priority,
+              benefit: rule.benefit,
+              product,
+            }];
+          }),
+        } : {}),
       },
     };
   }

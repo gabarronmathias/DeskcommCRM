@@ -49,6 +49,9 @@ describe('catálogo operacional completo da Sarah', () => {
       name: 'Pizza Sabor 1202',
     });
     expect(catalog.products.every((product) => product.categoryId === 'category-pizza')).toBe(true);
+    expect(catalog.recommendationRules).toMatchObject([{
+      id: 'rule-1', kind: 'cross_sell', recommendedProductId: 'product-0', priority: 10,
+    }]);
   });
 
   it('normaliza o catálogo completo retornado pela RPC sem truncar produtos ou variantes', async () => {
@@ -60,6 +63,9 @@ describe('catálogo operacional completo da Sarah', () => {
       priceCents: 11202,
       name: 'Pizza Sabor 1202',
     });
+    expect(catalog.recommendationRules).toMatchObject([{
+      id: 'rule-1', kind: 'cross_sell', recommendedProductId: 'product-0', benefit: 'Complemento cadastrado',
+    }]);
   });
 });
 
@@ -81,6 +87,18 @@ function rowsFor(table: string): Array<Record<string, unknown>> {
     sort_order: index,
     is_available: true,
   }));
+  if (table === 'food_recommendation_rules') return [{
+    id: 'rule-1',
+    kind: 'cross_sell',
+    name: 'Complemento cadastrado',
+    trigger_product_id: 'product-1',
+    recommended_product_id: 'product-0',
+    threshold_cents: null,
+    priority: 10,
+    config: { benefit: 'Complemento cadastrado' },
+    organization_id: organizationId,
+    is_active: true,
+  }];
   return [];
 }
 
@@ -104,5 +122,15 @@ function rpcCatalog() {
       price_cents: 10000 + index,
       modifier_groups: [],
     })),
+    recommendation_rules: [{
+      id: 'rule-1',
+      kind: 'cross_sell',
+      name: 'Complemento cadastrado',
+      trigger_product_id: 'product-1',
+      recommended_product_id: 'product-0',
+      threshold_cents: null,
+      priority: 10,
+      benefit: 'Complemento cadastrado',
+    }],
   };
 }

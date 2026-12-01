@@ -21,6 +21,7 @@ const fixture = vi.hoisted(() => ({
       emoji: null,
       modifierGroups: [],
     }],
+    recommendationRules: [],
   } as AthosCatalog,
   snapshot: {} as ReturnType<typeof emptyAthosOrderSnapshot>,
   persist: vi.fn(async (_deps: unknown, snapshot: unknown) => snapshot),
@@ -54,6 +55,10 @@ const deps = {
 
 describe('Sarah foodservice structured actions', () => {
   beforeEach(() => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      recommendationRules: [],
+    };
     fixture.snapshot = emptyAthosOrderSnapshot();
     fixture.persist.mockClear();
     fixture.createOrder.mockClear();
@@ -73,6 +78,59 @@ describe('Sarah foodservice structured actions', () => {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
     });
     expect(added).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 11490 }] } });
+  });
+
+  it('returns specific recommendations only from active tenant rules and current cart products', async () => {
+    const pizzaId = fixture.catalog.products[0]!.id;
+    const sodaId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products, {
+        id: sodaId,
+        categoryId: 'drinks',
+        name: 'Guaraná 2L',
+        slug: 'guarana-2l',
+        priceCents: 1200,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+      recommendationRules: [{
+        id: 'rule-pizza-soda',
+        kind: 'cross_sell',
+        name: 'Pizza com bebida',
+        triggerProductId: pizzaId,
+        recommendedProductId: sodaId,
+        thresholdCents: null,
+        priority: 10,
+        benefit: null,
+      }],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: pizzaId,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'recommend_products', query: 'acompanhar' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        cart_context: { product_ids: [pizzaId], subtotal_cents: 11490 },
+        recommendations: [{
+          rule_id: 'rule-pizza-soda',
+          kind: 'cross_sell',
+          trigger_product_id: pizzaId,
+          product: { id: sodaId, name: 'Guaraná 2L', price_cents: 1200, available: true },
+        }],
+      },
+    });
   });
 
   it('does not accept model supplied confirmation without explicit customer confirmation', async () => {

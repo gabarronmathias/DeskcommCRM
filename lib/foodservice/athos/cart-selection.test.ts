@@ -5,6 +5,7 @@ import { detectAndResolveCartSelection } from './cart-selection';
 const catalog: AthosCatalog = {
   tenantSlug: 'chopperia-do-gordo', tenantDisplayName: 'Chopperia do Gordo', tenantCurrency: 'BRL',
   freeShippingThresholdCents: null, whatsappNumber: null, categories: [],
+  recommendationRules: [],
   products: [
     { id: 'port-grande', categoryId: 'pizza', name: 'Pizza Portuguesa (Grande)', slug: 'portuguesa-grande', priceCents: 11490, description: null, emoji: null, modifierGroups: [] },
     { id: 'calab-grande', categoryId: 'pizza', name: 'Pizza Calabresa (Grande)', slug: 'calabresa-grande', priceCents: 11490, description: null, emoji: null, modifierGroups: [] },
