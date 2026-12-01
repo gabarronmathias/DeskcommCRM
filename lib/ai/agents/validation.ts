@@ -71,7 +71,7 @@ const versionShapeSchema = z
     provider: z.enum(PROVIDERS),
     model: z.string().trim().min(1).max(120),
     multimodal_input: z.boolean().default(false),
-    reasoning_effort: z.enum(["minimal", "low", "medium", "high", "xhigh"]).nullable().default(null),
+    reasoning_effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable().default(null),
     /**
      * `null` = usar a chave que veio na INSTALAÇÃO.
      *

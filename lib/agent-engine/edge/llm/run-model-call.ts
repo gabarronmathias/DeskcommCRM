@@ -92,7 +92,7 @@ export interface RunModelCallInput {
    * não é vazia. NUNCA um id hardcoded: o valor vem de config de quem chama.
    */
   model?: string;
-  reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | null;
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
   /**
    * Teto do loop de tool-calls do generateText (vira stopWhen: stepCountIs). Sem
    * ele o SDK para no 1º step (default stepCountIs(1)) — tools executam mas o
@@ -333,7 +333,7 @@ export async function runModelCall(
       ...(callConfig.provider === "openai" ? {
         providerOptions: {
           openai: {
-            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: (input.reasoningEffort ?? "low") as "minimal" | "low" | "medium" | "high" | "xhigh", reasoningMode: "standard" as const } : {}),
+            ...(callModel === "gpt-6.1-terra" ? { reasoningEffort: (input.reasoningEffort ?? "low") as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", reasoningMode: "standard" as const } : {}),
             promptCacheKey,
             promptCacheOptions: { mode: "explicit" as const, ttl: "30m" as const },
           },

@@ -16347,7 +16347,6 @@ REVOKE EXECUTE ON FUNCTION public.fn_food_checkout(text,text,text,text,text,text
 GRANT EXECUTE ON FUNCTION public.fn_food_checkout(text,text,text,text,text,text,text,text,boolean,jsonb)
   TO service_role;
 
--- ---- VARREDURA anon: fechamento auto-curativo do baseline ----
 -- ---- 20260928150000_0182_athos_order_projection_schema_repair ----
 -- Reassert minimum Athos projection schema for self-hosted installs that may
 -- have received the Athos migrations manually or out of sequence.
@@ -16452,43 +16451,7 @@ $$;
 
 notify pgrst, 'reload schema';
 
--- O dump concede EXECUTE em funções novas a anon por default. Como o baseline
--- cresce por apêndice, este fechamento precisa permanecer depois de TODA DDL
--- que crie função. O teste varredura-anon-e-o-ultimo-bloco vigia essa ordem.
-do $$
-declare
-  f record;
-  tinha_auth boolean;
-  tinha_service boolean;
-begin
-  if to_regrole('anon') is null then
-    return;
-  end if;
-
-  for f in
-    select p.oid, p.oid::regprocedure as assinatura
-      from pg_proc p
-      join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public'
-       and p.prosecdef
-  loop
-    tinha_auth := to_regrole('authenticated') is not null
-                  and has_function_privilege('authenticated', f.oid, 'EXECUTE');
-    tinha_service := to_regrole('service_role') is not null
-                     and has_function_privilege('service_role', f.oid, 'EXECUTE');
-
-    execute format('revoke execute on function %s from public, anon', f.assinatura);
-
-    if tinha_auth then
-      execute format('grant execute on function %s to authenticated', f.assinatura);
-    end if;
-    if tinha_service then
-      execute format('grant execute on function %s to service_role', f.assinatura);
-    end if;
-  end loop;
-end $$;
-
--- 0186: Platform Admin tenant governance and Sarah reasoning version field.
+-- O dump concede EXECUTE em funções novas a anon por default. Comoersion field.
 -- Platform Admin tenant recovery and per-version reasoning configuration.
 alter table public.ai_agent_versions
   add column if not exists reasoning_effort text null
@@ -16570,3 +16533,184 @@ $$;
 revoke all on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) from public, anon;
 grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) to authenticated;
 
+-- OpenAI GPT-6.1 Terra and GPT-6 Luna, verified against the official model
+-- pages and registered for Responses API function calling.
+--
+-- Both models support reasoning.effort none/low/medium/high/xhigh/max. Keep
+-- minimal accepted for legacy model versions already stored by this CRM.
+alter table public.ai_agent_versions
+  drop constraint if exists ai_agent_versions_reasoning_effort_check;
+alter table public.ai_agent_versions
+  add constraint ai_agent_versions_reasoning_effort_check
+  check (reasoning_effort is null or reasoning_effort in ('none','minimal','low','medium','high','xhigh','max'));
+
+insert into public.ai_models
+  (provider, model_id, display_name, description, context_window,
+   input_price_per_million_cents, output_price_per_million_cents,
+   supports_tools, is_default_for_provider, supports_vision, source, metadata)
+values
+  ('openai', 'gpt-6.1-terra', 'GPT-6.1 Terra',
+   'OpenAI GPT-6.1 Terra. Function calling uses the Responses API.',
+   1050000, 100, 500, true, false, true, 'manual',
+   jsonb_build_object(
+     'api_endpoint', 'responses',
+     'function_calling_endpoint', 'responses',
+     'reasoning_effort', jsonb_build_array('none','low','medium','high','xhigh','max'),
+     'prompt_caching', jsonb_build_object('supported', true, 'cached_input_price_cents_per_million', 5, 'cache_write_30m_price_cents_per_million', 125),
+     'verification_source', 'https://developers.openai.com/api/docs/models/gpt-6.1-terra'
+   )),
+  ('openai', 'gpt-6-luna', 'GPT-6 Luna',
+   'OpenAI GPT-6 Luna. Function calling uses the Responses API.',
+   1050000, 10, 50, true, false, true, 'manual',
+   jsonb_build_object(
+     'api_endpoint', 'responses',
+     'function_calling_endpoint', 'responses',
+     'reasoning_effort', jsonb_build_array('none','low','medium','high','xhigh','max'),
+     'prompt_caching', jsonb_build_object('supported', true, 'cached_input_price_cents_per_million', 1, 'cache_write_30m_price_cents_per_million', 12.5),
+     'verification_source', 'https://developers.openai.com/api/docs/models/gpt-6-luna'
+   ))
+on conflict (provider, model_id) do update set
+  display_name = excluded.display_name,
+  description = excluded.description,
+  context_window = excluded.context_window,
+  input_price_per_million_cents = excluded.input_price_per_million_cents,
+  output_price_per_million_cents = excluded.output_price_per_million_cents,
+  supports_tools = excluded.supports_tools,
+  supports_vision = excluded.supports_vision,
+  metadata = public.ai_models.metadata || excluded.metadata;
+
+insert into public.ai_pricing
+  (model, prompt_cents_per_million_tokens, completion_cents_per_million_tokens, notes)
+values
+  ('gpt-6.1-terra', 100, 500, 'OpenAI official model page; Responses API; migration 0187'),
+  ('gpt-6-luna', 10, 50, 'OpenAI official model page; Responses API; migration 0187')
+on conflict (model) do update set
+  prompt_cents_per_million_tokens = excluded.prompt_cents_per_million_tokens,
+  completion_cents_per_million_tokens = excluded.completion_cents_per_million_tokens,
+  notes = excluded.notes,
+  superseded_at = null;
+
+
+-- The role RPCs already update exactly one tenant-scoped membership and then
+-- audit the change. api_audit_log.resource_id is UUID, so passing user_id as
+-- text made the audit INSERT fail and rolled the membership update back.
+create or replace function public.fn_platform_promote_tenant_admin(
+  p_organization_id uuid,
+  p_user_id uuid,
+  p_confirm boolean
+) returns table (organization_id uuid, user_id uuid, previous_role text, new_role text)
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+declare
+  v_previous text;
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  select uo.role into v_previous
+    from public.user_organizations uo
+   where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+     and uo.accepted_at is not null and uo.revoked_at is null
+   for update;
+  if not found then
+    raise exception 'active_accepted_membership_required' using errcode = 'P0002';
+  end if;
+  update public.user_organizations uo set role = 'admin', updated_at = now()
+   where uo.organization_id = p_organization_id and uo.user_id = p_user_id
+   returning uo.organization_id, uo.user_id, v_previous, uo.role
+        into organization_id, user_id, previous_role, new_role;
+  insert into public.api_audit_log (
+    action, actor_user_id, organization_id, resource_type, resource_id,
+    acting_as_platform_admin, bypassed_rls, metadata
+  ) values (
+    'platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id,
+    'user_organization', p_user_id, true, true,
+    jsonb_build_object('role_before', v_previous, 'role_after', 'admin', 'explicit_confirmation', true)
+  );
+  return next;
+end;
+$$;
+revoke all on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_promote_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+create or replace function public.fn_platform_invite_first_tenant_admin(
+  p_organization_id uuid, p_user_id uuid, p_confirm boolean
+) returns void
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null or not public.fn_is_platform_admin() then
+    raise exception 'platform_admin_required' using errcode = '42501';
+  end if;
+  if p_confirm is distinct from true then
+    raise exception 'explicit_confirmation_required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_organization_id) then
+    raise exception 'tenant_not_found' using errcode = 'P0002';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id = p_organization_id and uo.role = 'admin' and uo.accepted_at is not null and uo.revoked_at is null) then
+    raise exception 'tenant_already_has_active_admin' using errcode = '23505';
+  end if;
+  if exists (select 1 from public.user_organizations uo where uo.organization_id = p_organization_id and uo.user_id = p_user_id) then
+    raise exception 'membership_already_exists_use_promotion' using errcode = '23505';
+  end if;
+  insert into public.user_organizations(user_id, organization_id, role, invited_by, invited_at)
+  values (p_user_id, p_organization_id, 'admin', auth.uid(), now());
+  insert into public.api_audit_log (
+    action, actor_user_id, organization_id, resource_type, resource_id,
+    acting_as_platform_admin, bypassed_rls, metadata
+  ) values (
+    'platform_admin.tenant_member_role_changed', auth.uid(), p_organization_id,
+    'user_organization', p_user_id, true, true,
+    jsonb_build_object('role_before', null, 'role_after', 'admin', 'membership_state', 'invited', 'explicit_confirmation', true)
+  );
+end;
+$$;
+revoke all on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) from public, anon;
+grant execute on function public.fn_platform_invite_first_tenant_admin(uuid, uuid, boolean) to authenticated;
+
+notify pgrst, 'reload schema';
+
+
+-- ---- VARREDURA anon: fechamento auto-curativo do baseline ----
+-- O dump concede EXECUTE em funções novas a anon por default. Como o baseline
+-- cresce por apêndice, este fechamento precisa permanecer depois de TODA DDL
+-- que crie função. O teste varredura-anon-e-o-ultimo-bloco vigia essa ordem.
+do $$
+declare
+  f record;
+  tinha_auth boolean;
+  tinha_service boolean;
+begin
+  if to_regrole('anon') is null then
+    return;
+  end if;
+
+  for f in
+    select p.oid, p.oid::regprocedure as assinatura
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.prosecdef
+  loop
+    tinha_auth := to_regrole('authenticated') is not null
+                  and has_function_privilege('authenticated', f.oid, 'EXECUTE');
+    tinha_service := to_regrole('service_role') is not null
+                     and has_function_privilege('service_role', f.oid, 'EXECUTE');
+
+    execute format('revoke execute on function %s from public, anon', f.assinatura);
+
+    if tinha_auth then
+      execute format('grant execute on function %s to authenticated', f.assinatura);
+    end if;
+    if tinha_service then
+      execute format('grant execute on function %s to service_role', f.assinatura);
+    end if;
+  end loop;
+end $$;

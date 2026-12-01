@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -83,12 +82,21 @@ describe("rotuloDoContato", () => {
 });
 
 describe("a sétima cópia não nasce", () => {
+  function arquivosDeCodigo(dir: string, rel = ""): string[] {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entrada) => {
+      const absoluto = path.join(dir, entrada.name);
+      const relativo = path.posix.join(rel, entrada.name);
+      if (entrada.isDirectory()) return arquivosDeCodigo(absoluto, relativo);
+      return entrada.isFile() && /\.tsx?$/.test(entrada.name) ? [relativo] : [];
+    });
+  }
+
   it("nenhum arquivo remonta a cadeia de fallback à mão", () => {
     // A função central só resolve o problema enquanto for a ÚNICA. Seis cópias
     // não divergiram por descuido: cada tela nova reescreveu a cadeia do jeito
     // que parecia certo naquele arquivo, e nasceram quatro finais diferentes.
-    const arquivos = execFileSync("git", ["ls-files", "app", "lib", "components"], { encoding: "utf8" })
-      .split("\n")
+    const arquivos = ["app", "lib", "components"]
+      .flatMap((pasta) => arquivosDeCodigo(path.join(process.cwd(), pasta), pasta))
       .filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.tsx?$/.test(f))
       .filter((f) => f !== "lib/contacts/rotulo-do-contato.ts");
 
@@ -108,9 +116,10 @@ describe("a sétima cópia não nasce", () => {
   });
 
   it("a varredura ENXERGA arquivos — controle positivo", () => {
-    const n = execFileSync("git", ["ls-files", "app", "lib", "components"], { encoding: "utf8" })
-      .split("\n")
+    const n = ["app", "lib", "components"]
+      .flatMap((pasta) => arquivosDeCodigo(path.join(process.cwd(), pasta), pasta))
       .filter((f) => /\.(ts|tsx)$/.test(f)).length;
     expect(n).toBeGreaterThan(100);
   });
 });
+

@@ -45,7 +45,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     for (const l of leads ?? []) leadById.set(l.id, l);
   }
   if (contactIds.length) {
-    const { data: contacts } = await admin.from("contacts").select("id, phone_number, push_name, display_name").in("id", contactIds);
+    const { data: contacts } = await admin.from("contacts").select("id, phone_number").in("id", contactIds);
     for (const c of contacts ?? []) contactById.set(c.id, c);
   }
   const out = (rows ?? []).map((r) => {
@@ -67,7 +67,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       lead_title: lead?.title ?? null,
       contact_id: r.contact_id,
       contact_phone: contact?.phone_number ?? null,
-      contact_name: contact?.push_name || contact?.display_name || null,
       metadata: meta,
       idempotency_key: r.idempotency_key,
       sarah_proativa: meta.sarah_proativa === true,
@@ -80,3 +79,4 @@ export async function GET(request: NextRequest): Promise<Response> {
   });
   return ok({ count: out.length, since, rows: out }, { requestId });
 }
+

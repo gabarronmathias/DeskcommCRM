@@ -14,7 +14,7 @@ import { testModelConnection } from "@/lib/agent-engine/edge/llm/test-model";
 
 export const dynamic = "force-dynamic";
 const uuid = z.string().uuid();
-const changeSchema = z.object({ action: z.enum(["save_draft", "test", "publish", "rollback"]), provider: z.string().min(1).max(40).optional(), model: z.string().min(1).max(120).optional(), reasoning_effort: z.enum(["minimal", "low", "medium", "high", "xhigh"]).nullable().optional(), source_version_id: uuid.optional(), draft_version_id: uuid.optional(), confirm: z.literal(true) }).strict();
+const changeSchema = z.object({ action: z.enum(["save_draft", "test", "publish", "rollback"]), provider: z.string().min(1).max(40).optional(), model: z.string().min(1).max(120).optional(), reasoning_effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable().optional(), source_version_id: uuid.optional(), draft_version_id: uuid.optional(), confirm: z.literal(true) }).strict();
 
 type Ctx = { params: Promise<{ id: string }> };
 function readVersion(row: Record<string, unknown>) {

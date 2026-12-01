@@ -134,4 +134,6 @@ To re-apply on a fresh Supabase project, replay the migrations in version order 
 | `20261129120000` | `0185_publish_agent_with_installation_key` | Permite publicação server-only com chave LLM de instalação, mantendo o RPC normal exigindo BYOK validada. |
 
 | `20261130120000` | `0186_platform_admin_tenant_governance_sarah` | Promoção auditada e confirmada de membro aceito a Admin por tenant para bootstrap/recuperação; persiste reasoning_effort por versão publicada sem tocar no prompt. |
+| `20261130133000` | `0187_openai_gpt6_terra_luna_catalog` | Registra GPT-6.1 Terra e GPT-6 Luna com capacidades verificadas nas páginas oficiais, suporte a Responses/function calling e reasoning/cache metadata. |
+| `20261130140000` | `0188_platform_admin_audit_uuid_fix` | Corrige resource_id UUID nos RPCs administrativos para a promoção e convite serem atômicos com a auditoria. |
 

@@ -22,7 +22,7 @@ export async function testModelConnection(
   cfg: LlmEdgeConfig,
   tenantId: string,
   deps: RunModelCallDeps = {},
-  target?: { provider: string; model: string; credentialId: string | null; reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | null },
+  target?: { provider: string; model: string; credentialId: string | null; reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null },
 ): Promise<TestModelResult> {
   const { provider, model, latencyMs, usage } = await runModelCall(
     db,
