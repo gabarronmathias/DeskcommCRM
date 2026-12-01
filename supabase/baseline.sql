@@ -16695,8 +16695,8 @@ notify pgrst, 'reload schema';
 
 create or replace function public.fn_claim_prospecting_outbound(
   p_org uuid,
-  p_limit integer default 1,
-  p_campaign text default null
+  p_limit integer,
+  p_campaign text
 )
 returns setof public.prospecting_outbound_queue
 language sql
