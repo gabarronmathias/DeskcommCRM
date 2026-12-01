@@ -9,4 +9,9 @@ describe('READ_ONLY_TOOLS', () => {
   it('read_skill_reference é read-only (só lê storage, nunca muta estado)', () => {
     expect(READ_ONLY_TOOLS).toContain('read_skill_reference');
   });
+
+  it('foodservice catalog and cart reads are read-only', () => {
+    expect(READ_ONLY_TOOLS).toContain('foodservice_search_catalog');
+    expect(READ_ONLY_TOOLS).toContain('foodservice_read_cart');
+  });
 });

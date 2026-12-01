@@ -62,6 +62,8 @@ export const READ_ONLY_TOOLS = [
   'get_lead_note',
   'search_knowledge',
   'read_skill_reference',
+  'foodservice_search_catalog',
+  'foodservice_read_cart',
 ] as const;
 
 /** Resultado sintético de bloqueio — mesma convenção de ensino das tools do run. */

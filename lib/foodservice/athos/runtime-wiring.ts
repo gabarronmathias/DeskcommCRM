@@ -29,6 +29,7 @@ import {
   type AthosOrderState,
   type AthosCartItem,
   type AthosOrderSnapshot,
+  emptyAthosOrderSnapshot,
 } from './order-state';
 import {
   confirmAthosOrder,
@@ -53,6 +54,7 @@ import {
 } from './order-mirror';
 import { buildRecoveryOutcome } from './recovery';
 import { quoteDelivery } from '../delivery-policy';
+import { searchFoodCatalogProducts } from '../../mcp/tools/foodservice-catalog-search';
 
 export interface RuntimeWiringDeps {
   pool: pg.Pool;
@@ -71,6 +73,185 @@ export interface RuntimeWiringOutcome {
   state: AthosOrderState | 'no_change';
   errorCode: string | null;
   fulfillment: 'delivery' | 'pickup' | null;
+}
+
+export type FoodserviceAction =
+  | { action: 'search_catalog'; query: string }
+  | { action: 'get_cart' }
+  | { action: 'add_item'; productId: string; quantity: number; notes?: ReadonlyArray<string> }
+  | { action: 'remove_item'; productId: string }
+  | { action: 'set_quantity'; productId: string; quantity: number }
+  | {
+      action: 'set_checkout';
+      fulfillment?: 'delivery' | 'pickup';
+      address?: string;
+      paymentMethod?: 'pix' | 'cash' | 'credit_card' | 'debit_card';
+    }
+  | { action: 'confirm_order' };
+
+export type FoodserviceActionResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; error: { code: string; details?: Record<string, unknown> } };
+
+/** Structured data/actions for the Sarah runtime. No customer-facing copy is generated here. */
+export async function runFoodserviceAction(
+  deps: RuntimeWiringDeps,
+  action: FoodserviceAction,
+  trustedInboundText = '',
+): Promise<FoodserviceActionResult> {
+  const snapshot = await loadAthosSnapshotFromMetadata(deps);
+  if (action.action === 'search_catalog') {
+    const catalog = await readAthosCatalogForTenant(deps);
+    const ranked = searchFoodCatalogProducts({
+      products: catalog.products.map((product, sort_order) => ({
+        id: product.id,
+        category_id: product.categoryId,
+        name: product.name,
+        description: product.description,
+        price_cents: product.priceCents,
+        is_available: true,
+        sort_order,
+      })),
+      categories: catalog.categories.map((category) => ({
+        id: category.id,
+        name: category.name,
+        description: category.description,
+      })),
+      term: action.query,
+      availableOnly: true,
+    });
+    return {
+      ok: true,
+      data: {
+        total: ranked.length,
+        products: ranked.map(({ product: match }) => {
+          const product = catalog.products.find((candidate) => candidate.id === match.id)!;
+          return {
+            id: product.id,
+            name: product.name,
+            category: catalog.categories.find((category) => category.id === product.categoryId)?.name ?? null,
+            description: product.description,
+            price_cents: product.priceCents,
+            available: true,
+            modifier_groups: product.modifierGroups,
+          };
+        }),
+      },
+    };
+  }
+  if (action.action === 'get_cart') {
+    return { ok: true, data: snapshotData(snapshot) };
+  }
+  if (action.action === 'add_item') {
+    const catalog = await readAthosCatalogForTenant(deps);
+    const product = catalog.products.find((candidate) => candidate.id === action.productId);
+    if (!product) return { ok: false, error: { code: 'product_not_found' } };
+    if (!Number.isInteger(action.quantity) || action.quantity < 1 || action.quantity > 99) {
+      return { ok: false, error: { code: 'invalid_quantity' } };
+    }
+    const nextBase = snapshot.state === 'completed' || snapshot.state === 'crm_recorded'
+      ? emptyAthosOrderSnapshot()
+      : snapshot;
+    const item: AthosCartItem = {
+      externalProductId: product.id,
+      productName: product.name,
+      quantity: action.quantity,
+      unitPriceCents: product.priceCents,
+      modifiers: [],
+      ...(action.notes?.length ? { notes: [...new Set(action.notes.map((note) => note.trim()).filter(Boolean))] } : {}),
+    };
+    const next = await persistAthosSnapshot(deps, {
+      ...nextBase,
+      cartItems: mergeCart(nextBase.cartItems, [item]),
+      state: 'collecting_checkout',
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true, data: snapshotData(next) };
+  }
+  if (action.action === 'remove_item' || action.action === 'set_quantity') {
+    if (action.action === 'set_quantity' && (!Number.isInteger(action.quantity) || action.quantity < 1 || action.quantity > 99)) {
+      return { ok: false, error: { code: 'invalid_quantity' } };
+    }
+    if (!snapshot.cartItems.some((item) => item.externalProductId === action.productId)) {
+      return { ok: false, error: { code: 'cart_item_not_found' } };
+    }
+    const cartItems = action.action === 'remove_item'
+      ? snapshot.cartItems.filter((item) => item.externalProductId !== action.productId)
+      : snapshot.cartItems.map((item) => item.externalProductId === action.productId
+          ? { ...item, quantity: action.quantity }
+          : item);
+    const next = await persistAthosSnapshot(deps, {
+      ...snapshot,
+      cartItems,
+      state: 'collecting_checkout',
+      confirmationToken: '',
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true, data: snapshotData(next) };
+  }
+  if (action.action === 'set_checkout') {
+    const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
+    const next: AthosOrderSnapshot = { ...snapshot };
+    if (action.fulfillment !== undefined) {
+      const enabled = action.fulfillment === 'delivery' ? operation?.delivery_enabled : operation?.pickup_enabled;
+      if (enabled !== true) return { ok: false, error: { code: 'fulfillment_unavailable' } };
+      next.fulfillment = action.fulfillment;
+      if (action.fulfillment === 'pickup') {
+        next.deliveryAddress = null;
+        next.deliveryCity = null;
+        next.deliveryNeighborhood = null;
+        next.deliveryFeeCents = 0;
+      } else {
+        next.deliveryFeeCents = null;
+      }
+    }
+    if (action.address !== undefined) {
+      if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
+      const address = validateAndQuoteAddress(action.address, next.cartItems, operation);
+      if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
+      next.deliveryAddress = action.address.trim();
+      next.deliveryCity = address.city;
+      next.deliveryNeighborhood = address.neighborhood;
+      next.deliveryFeeCents = address.feeCents;
+    }
+    if (action.paymentMethod !== undefined) {
+      const configured = operation?.payment_methods ?? [];
+      if (!configured.includes(action.paymentMethod)) return { ok: false, error: { code: 'payment_method_unavailable' } };
+      next.paymentMethod = action.paymentMethod;
+    }
+    next.state = isCheckoutReady(next) ? 'awaiting_confirmation' : 'collecting_checkout';
+    if (next.state === 'awaiting_confirmation') next.confirmationToken ||= createConfirmationToken();
+    const saved = await persistAthosSnapshot(deps, { ...next, updatedAt: new Date().toISOString() });
+    return { ok: true, data: snapshotData(saved) };
+  }
+  if (!detectExplicitConfirmation(trustedInboundText)) {
+    return { ok: false, error: { code: 'explicit_confirmation_required' } };
+  }
+  if (snapshot.state !== 'awaiting_confirmation' || !isCheckoutReady(snapshot)) {
+    return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
+  }
+  const catalog = await readAthosCatalogForTenant(deps);
+  const result = await handleConfirmation(deps, snapshot, trustedInboundText, catalog);
+  const finalSnapshot = await loadAthosSnapshotFromMetadata(deps);
+  return {
+    ok: result.errorCode === null,
+    ...(result.errorCode === null
+      ? { data: { ...snapshotData(finalSnapshot), order_created: finalSnapshot.state === 'completed', order_id: finalSnapshot.crmOrderId ?? finalSnapshot.externalOrderId } }
+      : { error: { code: result.errorCode } }),
+  } as FoodserviceActionResult;
+}
+
+function snapshotData(snapshot: AthosOrderSnapshot): Record<string, unknown> {
+  return {
+    state: snapshot.state,
+    cart_items: snapshot.cartItems,
+    subtotal_cents: computeTotalCents(snapshot.cartItems),
+    fulfillment: snapshot.fulfillment,
+    delivery_address: snapshot.deliveryAddress,
+    delivery_fee_cents: snapshot.deliveryFeeCents,
+    payment_method: snapshot.paymentMethod,
+    checkout_ready: isCheckoutReady(snapshot),
+  };
 }
 
 export async function handleFoodserviceOrderTurn(

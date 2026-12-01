@@ -17,14 +17,7 @@ import type {
   AthosCatalog,
   AthosCatalogProduct,
 } from './athos-catalog';
-import { resolveAthosCatalogProductByName } from './athos-catalog';
 import type { AthosCartItem } from './order-state';
-
-const CART_SELECTION_RE =
-  /\b(?:(?:quero|qero|preciso|seria|seriam)\s+)?(\d{1,3})\s+(?:de\s+|x\s+)?([\p{L}\p{N}\s\-']{3,80}?)(?=\s*(?:,|\.|;|e\s+\d|por\s+favor|$|pra\s+\d|brigad|$))(?=\s*(?:,|\.|;|e\s+|$|por favor|$|brigad|$))/giu;
-
-const SINGLE_CART_SELECTION_RE =
-  /\b(?:quero|qero|preciso|gostaria\s+de|vou\s+querer|me\s+ve)\s+(?:(?:um|uma)\s+)?(.+?)(?=\s+(?:para|pra)\s+(?:entrega|retirada|retirar)|[.!?;]|$)/iu;
 
 export interface CartSelectionResult {
   matched: boolean;
@@ -37,44 +30,16 @@ export function detectAndResolveCartSelection(
   text: string,
   catalog: AthosCatalog,
 ): CartSelectionResult {
+  // This resolver accepts a catalog name selected by the caller. It does not
+  // parse conversational language or turn preference statements into items.
+  const name = normalizeProductQuery(text.trim());
   const items: AthosCartItem[] = [];
-  const unresolved: string[] = [];
-  const ambiguous: string[] = [];
-  const seen = new Set<string>();
-  for (const match of text.matchAll(CART_SELECTION_RE)) {
-    const quantityRaw = match[1] ?? '';
-    const nameRaw = match[2] ?? '';
-    const quantity = Number.parseInt(quantityRaw, 10);
-    const name = normalizeRequestedProduct(nameRaw);
-    const notes = requestedItemNotes(nameRaw);
-    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 99) continue;
-    if (name.length < 3) continue;
-    if (seen.has(name.toLocaleLowerCase('pt-BR'))) continue;
-    seen.add(name.toLocaleLowerCase('pt-BR'));
-    const resolution = resolveRequestedProduct(catalog, name);
-    const product = resolution.product;
-    if (resolution.ambiguous) ambiguous.push(name);
-    if (product === null) {
-      if (!resolution.ambiguous) unresolved.push(name);
-      continue;
-    }
-    items.push(toCartItem(product, quantity, notes));
-  }
-  if (items.length === 0 && unresolved.length === 0) {
-    const singleMatch = SINGLE_CART_SELECTION_RE.exec(text.trim());
-    const rawName = singleMatch?.[1]?.trim().replace(/[.!?;]+$/, '').trim();
-    const name = rawName ? normalizeRequestedProduct(rawName) : undefined;
-    if (name && name.length >= 3) {
-      const resolution = resolveRequestedProduct(catalog, name);
-      const product = resolution.product;
-      if (resolution.ambiguous) ambiguous.push(name);
-      if (product === null) {
-        if (!resolution.ambiguous) unresolved.push(name);
-      } else {
-        items.push(toCartItem(product, 1, requestedItemNotes(rawName ?? '')));
-      }
-    }
-  }
+  const candidates = name.length >= 3
+    ? catalog.products.filter((product) => normalizeProductQuery(product.name) === name)
+    : [];
+  const ambiguous = candidates.length > 1 ? [text.trim()] : [];
+  const unresolved = candidates.length === 0 ? (name ? [text.trim()] : []) : [];
+  if (candidates.length === 1) items.push(toCartItem(candidates[0]!, 1));
   return {
     matched: items.length > 0,
     items,
@@ -98,50 +63,12 @@ function toCartItem(
   };
 }
 
-function normalizeRequestedProduct(value: string): string {
-  return value
-    .replace(/\bsem\s+cebolas?\b/giu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function requestedItemNotes(value: string): ReadonlyArray<string> {
-  return /\bsem\s+cebolas?\b/iu.test(value) ? ['Sem cebola'] : [];
-}
-
-function resolveRequestedProduct(
-  catalog: AthosCatalog,
-  name: string,
-): { product: AthosCatalogProduct | null; ambiguous: boolean } {
-  const normalized = normalizeProductQuery(name);
-  const queryTokens = normalized.split(/[^\p{L}\p{N}]+/u)
-    .filter((token) => token.length >= 3 && !['pizza', 'grande', 'individual', 'media', 'pequena'].includes(token));
-  const asksPizza = /\bpizzas?\b/iu.test(name);
-  const requestedSize = /\bgrande\b/iu.test(name) ? 'grande'
-    : /\bindividual\b/iu.test(name) ? 'individual' : null;
-  if (queryTokens.length === 0) return { product: null, ambiguous: false };
-
-  const candidates = catalog.products.filter((candidate) => {
-    const productName = normalizeProductQuery(candidate.name);
-    const productTokens = new Set(productName.split(/[^\p{L}\p{N}]+/u));
-    if (asksPizza && !productTokens.has('pizza')) return false;
-    if (requestedSize !== null && !productTokens.has(requestedSize)) return false;
-    return queryTokens.every((token) => productTokens.has(token));
-  });
-  if (candidates.length === 1) return { product: candidates[0]!, ambiguous: false };
-  if (candidates.length > 1) return { product: null, ambiguous: true };
-
-  // Produtos não-pizza mantêm a resolução histórica por nome, sem permitir que
-  // uma palavra genérica de tamanho escolha um sabor diferente por acidente.
-  if (!asksPizza && queryTokens.length > 0) {
-    const fallback = resolveAthosCatalogProductByName(catalog, name);
-    if (fallback && queryTokens.some((token) => normalizeProductQuery(fallback.name).split(/[^\p{L}\p{N}]+/u).includes(token))) {
-      return { product: fallback, ambiguous: false };
-    }
-  }
-  return { product: null, ambiguous: false };
-}
-
 function normalizeProductQuery(value: string): string {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+  return value.normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
 }
+
