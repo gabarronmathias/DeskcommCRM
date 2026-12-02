@@ -14,7 +14,7 @@ import { testModelConnection } from "@/lib/agent-engine/edge/llm/test-model";
 
 export const dynamic = "force-dynamic";
 const uuid = z.string().uuid();
-const changeSchema = z.object({ action: z.enum(["save_draft", "test", "publish", "rollback"]), provider: z.string().min(1).max(40).optional(), model: z.string().min(1).max(120).optional(), reasoning_effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable().optional(), source_version_id: uuid.optional(), draft_version_id: uuid.optional(), confirm: z.literal(true) }).strict();
+const changeSchema = z.object({ action: z.enum(["save_draft", "test", "publish", "rollback"]), provider: z.string().min(1).max(40).optional(), model: z.string().min(1).max(120).optional(), reasoning_effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable().optional(), system_prompt: z.string().trim().min(10).max(20000).optional(), source_version_id: uuid.optional(), draft_version_id: uuid.optional(), confirm: z.literal(true) }).strict();
 
 type Ctx = { params: Promise<{ id: string }> };
 function readVersion(row: Record<string, unknown>) {
@@ -47,7 +47,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const versions = agent ? await db.from("ai_agent_versions").select("*").eq("organization_id", id).eq("agent_id", agent.id).order("version_number", { ascending: false }).limit(30) : { data: [], error: null };
   if (versions.error) return fail("internal_error", "Version history unavailable", 500, { requestId });
   const current = versions.data?.find((version) => version.id === agent?.published_version_id) ?? null;
-  return ok({ agent, current_version: current ? { id: current.id, version_number: current.version_number, provider: current.provider, model: current.model, reasoning_effort: (current as unknown as { reasoning_effort?: string | null }).reasoning_effort ?? null } : null, versions: (versions.data ?? []).map((version) => ({ id: version.id, version_number: version.version_number, status: version.status, provider: version.provider, model: version.model, reasoning_effort: (version as unknown as { reasoning_effort?: string | null }).reasoning_effort ?? null, published_at: version.published_at })) }, { requestId });
+  return ok({ agent, current_version: current ? { id: current.id, version_number: current.version_number, provider: current.provider, model: current.model, reasoning_effort: (current as unknown as { reasoning_effort?: string | null }).reasoning_effort ?? null, system_prompt: current.system_prompt } : null, draft_version: (versions.data ?? []).find((version) => version.status === "draft") ?? null, versions: (versions.data ?? []).map((version) => ({ id: version.id, version_number: version.version_number, status: version.status, provider: version.provider, model: version.model, reasoning_effort: (version as unknown as { reasoning_effort?: string | null }).reasoning_effort ?? null, published_at: version.published_at })) }, { requestId });
 }
 
 export async function POST(req: NextRequest, { params }: Ctx) {
@@ -67,11 +67,12 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   if (input.action === "save_draft") {
     if (!published) return fail("published_version_required", "Publish a baseline version before changing its model", 409, { requestId });
     const version = readVersion(published as unknown as Record<string, unknown>);
-    const changed = versionCreateSchema.parse({ ...version, provider: input.provider ?? version.provider, model: input.model ?? version.model, reasoning_effort: input.reasoning_effort === undefined ? version.reasoning_effort : input.reasoning_effort });
+    const changed = versionCreateSchema.parse({ ...version, provider: input.provider ?? version.provider, model: input.model ?? version.model, reasoning_effort: input.reasoning_effort === undefined ? version.reasoning_effort : input.reasoning_effort, system_prompt: input.system_prompt ?? version.system_prompt });
     const result = await createAgentVersionDraft(db, { orgId: id, agentId: agent.id, actorUserId: actor.user.id, version: changed });
     if (!result.ok) return fail("draft_failed", result.message, 500, { requestId });
-    await audit({ action: "platform_admin.sarah_model_changed", actorUserId: actor.user.id, actingAsPlatformAdmin: true, bypassedRls: true, organizationId: id, resourceType: "ai_agent_version", resourceId: result.id, requestId, metadata: { from_version_id: published.id, provider: changed.provider, model: changed.model, reasoning_effort: changed.reasoning_effort, prompt_preserved: true } });
-    return ok({ draft_version_id: result.id, version_number: result.version_number, prompt_preserved: true }, { requestId });
+    const promptChanged = changed.system_prompt !== version.system_prompt;
+    await audit({ action: promptChanged ? "platform_admin.sarah_prompt_changed" : "platform_admin.sarah_model_changed", actorUserId: actor.user.id, actingAsPlatformAdmin: true, bypassedRls: true, organizationId: id, resourceType: "ai_agent_version", resourceId: result.id, requestId, metadata: { from_version_id: published.id, provider: changed.provider, model: changed.model, reasoning_effort: changed.reasoning_effort, prompt_changed: promptChanged, prompt_preserved: !promptChanged, tools_preserved: JSON.stringify(changed.tool_ids) === JSON.stringify(version.tool_ids) } });
+    return ok({ draft_version_id: result.id, version_number: result.version_number, prompt_changed: promptChanged, tools_preserved: JSON.stringify(changed.tool_ids) === JSON.stringify(version.tool_ids) }, { requestId });
   }
   if (input.action === "test") {
     if (!latestDraft) return fail("draft_required", "Save a draft before testing the connection", 409, { requestId });

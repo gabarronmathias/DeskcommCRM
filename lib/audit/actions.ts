@@ -115,6 +115,7 @@ export type AuditAction =
   | "platform_admin.tenant_viewed"
   | "platform_admin.tenant_member_role_changed"
   | "platform_admin.sarah_model_changed"
+  | "platform_admin.sarah_prompt_changed"
   | "platform_admin.sarah_model_tested"
   | "platform_admin.sarah_rollback"
   | "platform_admin.onboarding_company_saved"

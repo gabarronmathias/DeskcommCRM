@@ -1,10 +1,10 @@
 /**
- * Tabela de preços versionada (stack.md §2: usage × pricing.ts → llm_calls.cost_cents).
+ * Tabela de preços versionada (usage × pricing.ts → llm_calls.cost_cents).
  * ÚNICO lugar com preço de modelo no repo.
  *
- * Fonte: https://docs.claude.com/en/docs/about-claude/pricing (conferida 2026-07);
- * cache write cotado no TTL 1h (2× input) — o TTL adotado pela doutrina de caching
- * (CLAUDE.md regra 15); cache read = 0.1× input.
+ * Fontes oficiais: OpenAI model/pricing docs e Anthropic pricing docs (2026-12).
+ * OpenAI prompt-cache writes usam a tarifa de 30m configurada no seam; a coluna
+ * Anthropic conserva a tarifa de escrita de 1h. Cache reads usam o preço publicado.
  *
  * Modelo fora da tabela → custo NULL (desconhecido): mais honesto que inventar 0 —
  * o budget soma coalesce(cost_cents, 0), então modelo sem preço não consome teto;
@@ -12,10 +12,12 @@
  */
 
 /** USD por MILHÃO de tokens; match por prefixo do id (cobre sufixo de data do vendor). */
-const USD_PER_MTOK: Record<string, { input: number; output: number; cacheRead: number; cacheWrite1h: number }> = {
-  'claude-sonnet-4': { input: 3, output: 15, cacheRead: 0.3, cacheWrite1h: 6 },
-  'claude-haiku-4': { input: 1, output: 5, cacheRead: 0.1, cacheWrite1h: 2 },
-  'claude-opus-4': { input: 15, output: 75, cacheRead: 1.5, cacheWrite1h: 30 },
+const USD_PER_MTOK: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
+  'gpt-6-luna': { input: 0.10, output: 0.50, cacheRead: 0.01, cacheWrite: 0.125 },
+  'gpt-6.1-terra': { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  'claude-sonnet-4': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 6 },
+  'claude-haiku-4': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 2 },
+  'claude-opus-4': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 30 },
 };
 
 export interface TokenUsage {
@@ -43,7 +45,7 @@ export function costCents(model: string, usage: TokenUsage): number | null {
   const usd =
     (noCacheInput * p.input +
       usage.cacheReadTokens * p.cacheRead +
-      usage.cacheWriteTokens * p.cacheWrite1h +
+      usage.cacheWriteTokens * p.cacheWrite +
       usage.outputTokens * p.output) /
     1_000_000;
   return usd * 100;

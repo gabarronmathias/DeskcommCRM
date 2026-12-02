@@ -375,10 +375,10 @@ export async function createInternalCrmOrder(
     const inserted = await client.query<{ id: string }>(
       `insert into orders
          (organization_id, external_id, external_provider, contact_id,
-          status, total_cents, currency, payload, ordered_at, food_status,
-          food_status_updated_at, created_at, updated_at)
-       values ($1, $2, 'deskcomm_food', $3, 'pending', $4, 'BRL', $5::jsonb,
-               now(), 'new', now(), now(), now())
+          status, total_cents, currency, payment_method, payload, ordered_at,
+          created_at, updated_at)
+       values ($1, $2, 'deskcomm_food', $3, 'pending', $4, 'BRL', $5, $6::jsonb,
+               now(), now(), now())
        on conflict (organization_id, external_provider, external_id) do nothing
        returning id`,
       [
@@ -386,6 +386,9 @@ export async function createInternalCrmOrder(
         externalId,
         input.contactId,
         input.totalCents,
+        input.paymentMethod === 'cash' ? 'dinheiro'
+          : input.paymentMethod === 'credit_card' || input.paymentMethod === 'debit_card' ? 'cartao'
+            : input.paymentMethod,
         JSON.stringify(buildInternalOrderPayload(input)),
       ],
     );
@@ -435,7 +438,7 @@ export async function createInternalCrmOrder(
   }
 }
 
-function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<string, unknown> {
+export function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<string, unknown> {
   return {
     source: 'whatsapp',
     created_by: 'sarah',
@@ -444,7 +447,9 @@ function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<string,
     subtotal_cents: Math.max(0, input.totalCents - input.deliveryFeeCents),
     total_cents: input.totalCents,
     notes: null,
-    fulfillment: input.fulfillment,
+    fulfillment: input.fulfillment === 'delivery' ? 'entrega'
+      : input.fulfillment === 'pickup' ? 'retirada'
+        : null,
     address_notes: input.deliveryAddress,
     payment_method: input.paymentMethod,
     delivery_fee_cents: input.deliveryFeeCents,

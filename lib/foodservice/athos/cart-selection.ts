@@ -145,3 +145,20 @@ function resolveRequestedProduct(
 function normalizeProductQuery(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
 }
+
+/** Checks product identity, not conversational intent. The LLM interprets whether
+ * the customer selected the item; this guard only prevents a tool argument from
+ * mutating the cart with a product the latest customer message does not identify. */
+export function customerMessageIdentifiesProduct(text: string, productName: string): boolean {
+  const generic = new Set([
+    'pizza', 'pizzas', 'grande', 'medio', 'media', 'individual', 'pequena', 'pequeno',
+    'familia', 'familiares', 'combo', 'combos', 'porcao', 'porcoes', 'lanche', 'lanches',
+    'bebida', 'bebidas', 'entrega', 'retirada', 'retirar', 'delivery', 'unidade', 'unidades',
+  ]);
+  const identityTokens = normalizeProductQuery(productName)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((token) => token.length >= 3 && !generic.has(token));
+  if (identityTokens.length === 0) return false;
+  const messageTokens = new Set(normalizeProductQuery(text).split(/[^\p{L}\p{N}]+/u));
+  return identityTokens.some((token) => messageTokens.has(token));
+}
