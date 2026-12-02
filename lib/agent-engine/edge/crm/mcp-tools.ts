@@ -35,6 +35,22 @@ import type { PublishedAgentConfig } from '../../agent/agent-config';
  */
 export const BLOCKED_TOOL_IDS = new Set(['crm_send_whatsapp_message', 'crm_request_human_handoff']);
 
+/** MCP tools that are replaced by an equivalent, authoritative native Agent Engine tool. */
+const MCP_NATIVE_EQUIVALENTS: Readonly<Record<string, string>> = {
+  crm_search_food_products: 'foodservice_search_catalog',
+};
+
+export function removeMcpToolsReplacedByNative(
+  toolIds: readonly string[],
+  nativeToolIds: readonly string[],
+): string[] {
+  const native = new Set(nativeToolIds);
+  return toolIds.filter((toolId) => {
+    const replacement = MCP_NATIVE_EQUIVALENTS[toolId];
+    return replacement === undefined || !native.has(replacement);
+  });
+}
+
 export interface McpTurnTools {
   tools: Record<string, Tool>;
   /** ids efetivamente montados (para o log do turno — auditável). */

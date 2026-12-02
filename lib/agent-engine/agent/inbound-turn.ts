@@ -62,6 +62,7 @@ import {
   detectHumanHandoffRequest,
   isLeadInHandoff,
   performHumanHandoff,
+  requestHumanHandoffInputSchema,
 } from './human-handoff';
 import { maybeCompact, renderCompactedSummary, trimTranscriptToBudget, type CompactionKnobs } from './compaction';
 import { pruneToolResults, type PruneToolResultsKnobs } from './prune-tool-results';
@@ -72,7 +73,7 @@ import {
   type StageClassifierKnobs,
 } from './stage-classifier';
 import { loadPlaybook } from './playbook';
-import { DECLARACAO_INSTRUCTION, declaracaoDoTurnoSchema, promessasEmAberto, type DeclaracaoDoTurno } from './declaracao';
+import { DECLARACAO_INSTRUCTION, declaracaoDoTurnoOutputSchema, declaracaoDoTurnoSchema, promessasEmAberto, type DeclaracaoDoTurno } from './declaracao';
 import { projetarContexto, projetarRetornoDeTool, turnoProjeta, type ContextoProjetado } from './projecao';
 import { capacidadesEntreguesAoOperador, catalogoEntregueAoOperador } from './entrega-de-capacidade';
 import { composeSystemPrompt, loadOrgMemory, renderOrgMemory } from './org-memory';
@@ -86,7 +87,7 @@ import {
   openHumanCaseInputSchema,
   provideCaseUpdateInputSchema,
 } from './human-cases';
-import { buildMcpTurnTools } from '../edge/crm/mcp-tools';
+import { buildMcpTurnTools, removeMcpToolsReplacedByNative } from '../edge/crm/mcp-tools';
 import { cancelPendingCronsForLead } from '../cron/scheduler';
 import {
   latestInboundSignal,
@@ -103,6 +104,7 @@ import { isStatusSendable } from '../../channels/meta/template-binding';
 import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { sendInBubbles } from './split-message';
+import { hasAcceptedOutboundInTurn } from './outbound-response-budget';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
 import { decidePromise } from '../guardrails/promise/engine';
 import { loadPromiseTable } from '../guardrails/promise/table';
@@ -122,7 +124,6 @@ import {
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
 import { runFoodserviceAction, type FoodserviceAction } from '../../foodservice/athos/runtime-wiring';
-import { commercialDoctrineForAgent, COMMERCIAL_DOCTRINE_VERSION } from './commercial-doctrine';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -138,7 +139,7 @@ export const AGENT_TOOL_DEFS = {
   },
   send_message: {
     description:
-      'Envia UMA mensagem de WhatsApp ao lead desta conversa. É o ÚNICO jeito de falar com o lead; texto fora desta tool nunca é enviado.',
+      'Envia uma resposta ao lead desta conversa. É o ÚNICO jeito de falar com o lead; texto fora desta tool nunca é enviado. Para Sarah da Chopperia, conclua a resposta ao cliente em uma chamada: o runtime bloqueia mensagens adicionais depois que uma resposta é aceita neste turno. Inclua o necessário com naturalidade na primeira mensagem; continue ferramentas operacionais sem repetir o envio.',
     inputSchema: z.object({
       body: z.string().min(1).describe('corpo da mensagem, em pt-br, pronto para envio'),
     }),
@@ -207,17 +208,19 @@ export const AGENT_TOOL_DEFS = {
       'Busca na BASE DE CONHECIMENTO da organização (FAQ, políticas, catálogo) os trechos mais ' +
       'relevantes para uma pergunta. Use ANTES de responder qualquer dúvida factual sobre produto, ' +
       'preço, prazo, política ou funcionamento — responda com base nos trechos retornados e não ' +
-      'invente o que não encontrar. Sem resultados = diga que vai confirmar, nunca chute.',
+      'invente o que não encontrar. Sem resultados, não afirme que alguém vai confirmar: solicite ' +
+      'o handoff humano antes de prometer verificação da equipe.',
     inputSchema: z.object({
       query: z.string().min(2).describe('a pergunta ou termos a buscar, em pt-br'),
     }).passthrough(),
   },
   request_human_handoff: {
     description:
-      'Passa a conversa para um ATENDENTE HUMANO imediatamente. Use quando o lead pedir para falar com ' +
+      'Solicita que um ATENDENTE HUMANO assuma a conversa. Use quando o lead pedir para falar com ' +
       'uma pessoa, quando a situação exigir alguém humano (reclamação séria, questão jurídica/financeira ' +
-      'sensível) ou quando você atingir o limite do que pode resolver. Depois de acionar, o bot silencia ' +
-      'para este lead — encerre o turno sem enviar mais mensagens.',
+      'sensível) ou quando você atingir o limite do que pode resolver. O runtime agenda o handoff para ' +
+      'depois da resposta deste turno. Envie antes uma mensagem curta, factual e útil ao cliente; depois ' +
+      'dela o runtime silencia o agente nos próximos turnos.',
     // Schema LARGO para o SDK (o modelo vê o campo); a validação REAL é a whitelist .strict()
     // + guard de prototype pollution dentro de applyRequestHumanHandoff — campo extra/forjado
     // vira erro de ENSINO ao modelo, nunca exceção do SDK nem strip silencioso.
@@ -278,7 +281,7 @@ export const AGENT_TOOL_DEFS = {
     }).passthrough(),
   },
   foodservice_search_catalog: {
-    description: 'Consulta produtos disponíveis no catálogo ativo deste tenant e retorna seus dados oficiais.',
+    description: 'Busca literal, por nome parcial ou por categoria no catálogo ativo deste tenant e retorna os dados oficiais, sem paginação. Para pedidos amplos, comparação de orçamento ou recomendação sem produto/categoria definida, consulte primeiro foodservice_recommend_products, que retorna o menor produto de cada categoria e permite decidir onde pesquisar; depois use esta ferramenta para carregar todos os candidatos da categoria selecionada.',
     inputSchema: z.object({ query: z.string().min(1) }).strict(),
   },
   foodservice_read_cart: {
@@ -286,11 +289,22 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Busca produtos atuais do catálogo relacionados ao contexto de recomendação e exclui itens que não devem ser sugeridos. Retorna somente dados estruturados do catálogo.',
-    inputSchema: z.object({ query: z.string().min(1), exclude_product_ids: z.array(z.string().uuid()).optional() }).strict(),
+    description: 'Consulte esta ferramenta para encontrar candidatos reais do catálogo que combinem com produto, carrinho, contexto e preferências. Use conhecimento gastronômico geral, mas só recomende produtos e preços retornados por ferramentas. products contém todos os matches disponíveis, sem paginação. Para pedidos amplos ou sem match literal, use category_overview para escolher categorias e depois foodservice_search_catalog para recuperar todos os candidatos da categoria. Ao oferecer alternativa de menor preço, compare com o último preço concreto e passe price_ceiling_cents para obter apenas itens mais baratos em price_alternatives. Para informar o total de uma cesta, multiplicidades ou comparação com orçamento, use foodservice_quote_items; nunca some de cabeça. recommendations contém regras comerciais cadastradas, quando existirem; lista vazia não impede recomendação. Nunca invente ingrediente, popularidade, promoção ou atributo específico do estabelecimento.',
+    inputSchema: z.object({
+      query: z.string().min(1),
+      exclude_product_ids: z.array(z.string().uuid()).optional(),
+      price_ceiling_cents: z.number().int().min(0).optional(),
+    }).strict(),
+  },
+  foodservice_quote_items: {
+    description: 'Calcula, sem alterar o carrinho, o subtotal exato de produtos e quantidades usando preços ativos do catálogo deste tenant. Use antes de afirmar total de combinações, várias unidades ou adequação ao orçamento. O resultado não inclui taxa de entrega nem garante que uma porção sirva determinada quantidade de pessoas.',
+    inputSchema: z.object({
+      items: z.array(z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict()).min(1).max(10),
+      budget_cents: z.number().int().min(0).optional(),
+    }).strict(),
   },
   foodservice_add_item: {
-    description: 'Adiciona produto selecionado pelo ID do catálogo. O servidor valida produto, tenant, preço e quantidade.',
+    description: 'Adiciona produto selecionado pelo ID do catálogo. Use somente quando a mensagem atual do cliente identificar o produto e demonstrar intenção de pedir; uma pergunta ou recusa não é aceite. O servidor exige que a mensagem atual identifique o nome do produto, além de validar tenant, preço e quantidade. Adicione antes de recomendar complementos. Não chame novamente para item que já consta no carrinho; o servidor rejeita duplicação. Só altere quantidade com foodservice_set_quantity quando o cliente pedir mudança explícita.',
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
@@ -302,11 +316,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra dados de checkout informados pelo cliente, sujeitos à validação server-side de disponibilidade, endereço, região, frete e pagamento.',
+    description: 'Registra no checkout cada dado novo de entrega/retirada, endereço ou preferência de pagamento informado explicitamente pelo cliente nesta mensagem. Chame esta ferramenta antes de dizer que o dado foi anotado ou validado; aguarde ok:true e use os campos retornados. O servidor valida disponibilidade, região, frete e payment_method; pagamento é apenas preferência, nunca cobrança ou pagamento recebido.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
   },
   foodservice_confirm_order: {
-    description: 'Registra somente quando o checkout está completo e a última mensagem inbound confiável do cliente contém confirmação explícita.',
+    description: 'Cria no OMS um pedido com status pending somente quando o checkout está completo e a última mensagem inbound confiável do cliente contém confirmação explícita. order_created indica que o registro foi persistido; isso não significa que a equipe aceitou o pedido. payment_method_selected é a preferência registrada, não uma cobrança: nunca diga que houve pagamento recebido ou processado.',
     inputSchema: z.object({}).strict(),
   },
 } as const;
@@ -362,6 +376,16 @@ export const checkpointContentSchema = z.object({
   declaracao: declaracaoDoTurnoSchema.optional(),
 });
 export type CheckpointContent = z.infer<typeof checkpointContentSchema>;
+
+/** Saída completa e compatível com structured output strict da OpenAI. O schema
+ * de leitura checkpointContentSchema continua aceitando versões históricas. */
+export const checkpointModelOutputSchema = z.object({
+  commitments: z.array(z.string()),
+  objections: z.array(z.string()),
+  next_action: z.string().nullable(),
+  rolling_summary: z.string(),
+  declaracao: declaracaoDoTurnoOutputSchema,
+}).strict();
 
 /**
  * A ROW como o Postgres a devolve. `declaracao` é `Omit`-ada e redeclarada porque
@@ -987,28 +1011,13 @@ export async function runAgentTurn(
       ? { historyLimit: agentConfig.historyMessageWindow, maxTokens: deps.knobs.maxContextTokens }
       : contextKnobs;
 
-  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
-    'select slug from organizations where id = $1 limit 1',
-    [tenantId],
-  );
-  const tenantSlug = tenantRows[0]?.slug ?? null;
-  const commercialDoctrineBlock = commercialDoctrineForAgent(tenantSlug, agentConfig?.agentName ?? null);
-  const isChopperiaSarah = commercialDoctrineBlock !== '';
-  if (isChopperiaSarah) {
-    runLog.info('doutrina comercial aplicada ao runtime da Sarah', {
-      version: COMMERCIAL_DOCTRINE_VERSION,
-    });
-  }
-
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
   // compliance continua à frente, sempre).
   const playbook = await loadPlaybook(
     pool,
     tenantId,
-    agentConfig !== null
-      ? { agentLayer: agentConfig.systemPrompt, ...(isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : {}) }
-      : isChopperiaSarah ? { platformAddendum: commercialDoctrineBlock } : undefined,
+    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
   );
   // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
   // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
@@ -1039,6 +1048,10 @@ export async function runAgentTurn(
         messageId: input.inboundMessageId,
       })
     : { active: false, startedAt: null, startedByMessageId: null, reset: false };
+  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
+    'select slug from organizations where id = $1 limit 1',
+    [tenantId],
+  );
   const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
   const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
   const openingContext = await getLeadContext(
@@ -1062,6 +1075,8 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  const isChopperiaSarah = tenantRows[0]?.slug === 'chopperia-do-gordo' &&
+    agentConfig?.agentName.trim().toLocaleLowerCase('pt-BR') === 'sarah';
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
@@ -1235,6 +1250,11 @@ export async function runAgentTurn(
           )
       : undefined;
   let outOfTablePromiseAttempted = false;
+  // O handoff do próprio modelo é aplicado ao final do turno: se fosse aplicado
+  // dentro da tool, force_human bloquearia o aviso ao cliente que o modelo tenta
+  // enviar em seguida. A solicitação explícita do cliente continua sendo tratada
+  // pelo caminho determinístico anterior, antes de qualquer chamada à LLM.
+  const pendingHumanHandoff: { current: { reason?: string } | null } = { current: null };
   // Spec 15 (Wave 4 lê este flag): true quando open_human_case abriu um caso NESTE
   // turno — aqui só declara e seta; o consumo (ex.: guardrail de promessa) é da Wave 4.
   let openedCaseThisTurn = false;
@@ -1362,6 +1382,15 @@ export async function runAgentTurn(
     send_template: tool({
       ...AGENT_TOOL_DEFS.send_template,
       execute: async ({ template_name, language, values }) => {
+        if (isChopperiaSarah && hasAcceptedOutboundInTurn(outcomes)) {
+          return {
+            ok: false,
+            error: {
+              code: 'response_already_sent_this_turn',
+              message: 'uma resposta já foi aceita neste turno; não envie outro conteúdo ao cliente.',
+            },
+          };
+        }
         // O texto RENDERIZADO vai como `body` da cadeia: os gates de promessa,
         // spinning e disclosure avaliam exatamente o que o contato vai ler. Sem
         // isso, "usar template" seria a forma de escapar dos guardrails de conteúdo.
@@ -1496,6 +1525,15 @@ export async function runAgentTurn(
     send_message: tool({
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
+        if (isChopperiaSarah && hasAcceptedOutboundInTurn(outcomes)) {
+          return {
+            ok: false,
+            error: {
+              code: 'response_already_sent_this_turn',
+              message: 'uma resposta já foi aceita neste turno; não envie outra mensagem. Continue somente ações operacionais necessárias.',
+            },
+          };
+        }
         // F4-04: sinaliza (independente do gate F4-01/F4-08) se ESTA candidata é uma
         // promessa fora de tabela — usado só para correlacionar com o jailbreak no fim do
         // turno. A detecção é determinística (decidePromise); sem tabela do tenant = no-op.
@@ -1838,22 +1876,19 @@ export async function runAgentTurn(
     request_human_handoff: tool({
       ...AGENT_TOOL_DEFS.request_human_handoff,
       execute: async (raw) => {
-        try {
-          const res = await applyRequestHumanHandoff(
-            pool,
-            { tenantId, leadId, conversationId: input.conversationId },
-            { conversationSummary: buildHandoffSummary(previous), log: runLog },
-            raw,
-          );
-          if (!res.ok) return res; // erro de ensino (payload fora da whitelist)
-          return { ok: true, status: res.status, message: res.message };
-        } catch (err) {
-          noteRunError(err instanceof Error ? err : new Error(String(err)));
+        const parsed = requestHumanHandoffInputSchema.safeParse(raw);
+        if (!parsed.success) {
           return {
             ok: false,
-            error: { code: 'internal_error', message: 'erro interno ao acionar o handoff humano — encerre o turno agora.' },
+            error: { code: 'invalid_payload', message: 'informe somente o motivo breve do handoff humano.' },
           };
         }
+        pendingHumanHandoff.current = parsed.data;
+        return {
+          ok: true,
+          status: 'handoff_queued_after_response',
+          message: 'handoff agendado para o fechamento deste turno. Envie agora uma mensagem breve e factual ao cliente; o runtime aplicará o handoff ao final e silenciará os próximos turnos.',
+        };
       },
     }),
   };
@@ -1880,8 +1915,17 @@ export async function runAgentTurn(
       execute: async () => executeFoodserviceAction({ action: 'get_cart' }),
     });
     rawTools.foodservice_recommend_products = tool({ ...AGENT_TOOL_DEFS.foodservice_recommend_products,
-      execute: async ({ query, exclude_product_ids }) => executeFoodserviceAction({
-        action: 'recommend_products', query, ...(exclude_product_ids ? { excludeProductIds: exclude_product_ids } : {}),
+      execute: async ({ query, exclude_product_ids, price_ceiling_cents }) => executeFoodserviceAction({
+        action: 'recommend_products', query,
+        ...(exclude_product_ids ? { excludeProductIds: exclude_product_ids } : {}),
+        ...(price_ceiling_cents !== undefined ? { priceCeilingCents: price_ceiling_cents } : {}),
+      }),
+    });
+    rawTools.foodservice_quote_items = tool({ ...AGENT_TOOL_DEFS.foodservice_quote_items,
+      execute: async ({ items, budget_cents }) => executeFoodserviceAction({
+        action: 'quote_items',
+        items: items.map(({ product_id, quantity }) => ({ productId: product_id, quantity })),
+        ...(budget_cents !== undefined ? { budgetCents: budget_cents } : {}),
       }),
     });
     rawTools.foodservice_add_item = tool({ ...AGENT_TOOL_DEFS.foodservice_add_item,
@@ -2089,10 +2133,23 @@ export async function runAgentTurn(
         catalogoEntregue.length === 0
           ? agentConfig
           : { ...agentConfig, toolIds: agentConfig.toolIds.filter((t) => !catalogoEntregue.includes(t)) };
+      const mcpToolIds = removeMcpToolsReplacedByNative(configDoTurno.toolIds, Object.keys(rawTools));
+      const nativeReplacedToolIds = configDoTurno.toolIds.filter((toolId) => !mcpToolIds.includes(toolId));
+      const configDoTurnoSemSobreposicao = {
+        ...configDoTurno,
+        toolIds: mcpToolIds,
+      };
+      if (nativeReplacedToolIds.length > 0) {
+        runLog.info('ferramentas MCP substituídas por equivalentes nativas do Agent Engine', {
+          replaced_tool_ids: nativeReplacedToolIds,
+        });
+      }
       if (catalogoEntregue.length > 0) {
         runLog.info('capacidades de catálogo entregues ao operador', { entregues: catalogoEntregue });
       }
-      const mcp = await buildMcpTurnTools(deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configDoTurno, runLog);
+      const mcp = await buildMcpTurnTools(
+        deps.crmCfg, { organizationId: tenantId, jobId: job.id }, configDoTurnoSemSobreposicao, runLog,
+      );
       if (mcp !== null) {
         mcpCleanup = mcp.cleanup;
         for (const [name, mcpTool] of Object.entries(mcp.tools)) {
@@ -2307,6 +2364,27 @@ export async function runAgentTurn(
     throw new Error('envio marcado como failed pelo CRM — run re-tentado pela fila');
   }
 
+  if (pendingHumanHandoff.current !== null) {
+    try {
+      const res = await applyRequestHumanHandoff(
+        pool,
+        { tenantId, leadId, conversationId: input.conversationId },
+        { conversationSummary: buildHandoffSummary(previous), log: runLog },
+        pendingHumanHandoff.current,
+      );
+      if (!res.ok) {
+        noteRunError(new Error(`handoff_payload_rejected:${res.error.code}`));
+      } else {
+        runLog.info('handoff humano aplicado após a resposta do turno', { status: res.status });
+      }
+    } catch (err) {
+      noteRunError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+  if (runError !== null) {
+    throw runError;
+  }
+
   // F3-10: poda os tool results antigos da fita do run ANTES de reenviá-los no fechamento
   // (é onde a fita inteira é re-serializada num prompt) — o conteúdo durável já foi para
   // lead_notes pelo flush (F3-07), então o stub não perde nada recuperável. Opera SÓ no
@@ -2327,6 +2405,7 @@ export async function runAgentTurn(
       leadId,
       jobId: job.id,
       purpose: 'checkpoint',
+      outputSchema: checkpointModelOutputSchema,
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
@@ -2345,7 +2424,7 @@ export async function runAgentTurn(
     },
     { registry: deps.registry, log: runLog },
   );
-  const content = parseCheckpointText(closing.result.text);
+  const content = checkpointContentSchema.parse(closing.result.output);
 
   // Wave 3 (2.4): o checkpoint anterior é lido ANTES de gravar o novo — a
   // timeline recebe o DIFF, nunca o snapshot. Emitir a cada turno encheria a

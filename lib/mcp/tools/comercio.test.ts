@@ -169,6 +169,12 @@ describe("cobertura exaustiva do catálogo ativo Foodservice", () => {
       .toContain(ids.portuguesa);
   });
 
+  it("recupera produto em pergunta natural com palavras extras e formas sem acento", () => {
+    const question = "Boa noite, somos duas pessoas, vocês têm pizza portuguesa?";
+    const match = searchFoodCatalogProducts({ products, categories, term: question, availableOnly: true });
+    expect(match.map((row) => row.product.id)).toContain(ids.portuguesa);
+  });
+
   it("a ferramenta pagina os matches completos e consulta modificadores do produto retornado", async () => {
     const toolProducts = createActiveProducts(1203, organizationId);
     const calls: Array<{ table: string; range?: [number, number]; eq: Array<[string, unknown]> }> = [];

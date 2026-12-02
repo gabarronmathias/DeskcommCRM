@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { generateText, stepCountIs, type ModelMessage, type ToolSet } from "ai";
+import { generateText, Output, stepCountIs, type ModelMessage, type ToolSet } from "ai";
 import type pg from "pg";
 import { z } from "zod";
 
@@ -105,6 +105,8 @@ export interface RunModelCallInput {
    * 2B) — resolvido no seam, nunca no call site. Sem ele, config da org.
    */
   llmOverride?: LlmResolveOverride;
+  /** Structured output stays on the shared provider/credential/cache/usage seam. */
+  outputSchema?: z.ZodTypeAny;
 }
 
 export interface RunModelCallDeps {
@@ -330,6 +332,9 @@ export async function runModelCall(
       topP,
       topK,
       maxOutputTokens,
+      ...(input.outputSchema !== undefined
+        ? { output: Output.object({ schema: input.outputSchema }) }
+        : {}),
       ...(callConfig.provider === "openai" ? {
         providerOptions: {
           openai: {

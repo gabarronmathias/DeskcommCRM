@@ -21,10 +21,12 @@ const fixture = vi.hoisted(() => ({
       emoji: null,
       modifierGroups: [],
     }],
+    recommendationRules: [],
   } as AthosCatalog,
   snapshot: {} as ReturnType<typeof emptyAthosOrderSnapshot>,
   persist: vi.fn(async (_deps: unknown, snapshot: unknown) => snapshot),
   createOrder: vi.fn(),
+  resolveOrderProvider: vi.fn(),
 }));
 
 vi.mock('./runtime-repository', () => ({
@@ -34,7 +36,7 @@ vi.mock('./runtime-repository', () => ({
   makePgOrderMirrorClient: vi.fn(),
   persistAthosSnapshot: fixture.persist,
   persistPartySize: vi.fn(),
-  resolveConfiguredOrderProvider: vi.fn(),
+  resolveConfiguredOrderProvider: fixture.resolveOrderProvider,
   readAthosCatalogForTenant: vi.fn(async () => fixture.catalog),
   loadFoodserviceOperationSettings: vi.fn(async () => ({
     service_areas: [], delivery_enabled: true, pickup_enabled: true,
@@ -44,6 +46,7 @@ vi.mock('./runtime-repository', () => ({
 
 import { runFoodserviceAction } from './runtime-wiring';
 
+const baseCatalog = fixture.catalog;
 const deps = {
   pool: {} as pg.Pool,
   organizationId: 'tenant-chopperia',
@@ -54,9 +57,16 @@ const deps = {
 
 describe('Sarah foodservice structured actions', () => {
   beforeEach(() => {
+    fixture.catalog = {
+      ...baseCatalog,
+      categories: [...baseCatalog.categories],
+      products: [...baseCatalog.products],
+      recommendationRules: [],
+    };
     fixture.snapshot = emptyAthosOrderSnapshot();
     fixture.persist.mockClear();
     fixture.createOrder.mockClear();
+    fixture.resolveOrderProvider.mockReset();
   });
 
   it('returns matching catalog data and records catalog price on cart mutation', async () => {
@@ -71,8 +81,256 @@ describe('Sarah foodservice structured actions', () => {
 
     const added = await runFoodserviceAction(deps, {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
-    });
+    }, 'Quero uma Portuguesa Grande');
     expect(added).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 11490 }] } });
+  });
+
+  it('prevents a repeated add from silently doubling an existing cart item', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
+    }, 'Quero outra Portuguesa Grande');
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'product_already_in_cart', details: { existing_quantity: 1 } },
+    });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('does not add a recommendation after a rejection that does not identify the product', async () => {
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
+    }, 'Não gosto dessa bebida. O que mais combina?');
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'product_selection_not_in_current_message' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('returns specific recommendations only from active tenant rules and current cart products', async () => {
+    const pizzaId = fixture.catalog.products[0]!.id;
+    const sodaId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products.filter((product) => product.id !== '9d6e20a1-f611-4c9d-8d83-36a9889a9d72'), {
+        id: sodaId,
+        categoryId: 'drinks',
+        name: 'Guaraná 2L',
+        slug: 'guarana-2l',
+        priceCents: 1200,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+      recommendationRules: [{
+        id: 'rule-pizza-soda',
+        kind: 'cross_sell',
+        name: 'Pizza com bebida',
+        triggerProductId: pizzaId,
+        recommendedProductId: sodaId,
+        thresholdCents: null,
+        priority: 10,
+        benefit: null,
+      }],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: pizzaId,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'recommend_products', query: 'acompanhar' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        recommendation_rules_present: true,
+        cart_context: { product_ids: [pizzaId], subtotal_cents: 11490 },
+        recommendations: [{
+          rule_id: 'rule-pizza-soda',
+          kind: 'cross_sell',
+          trigger_product_id: pizzaId,
+          product: { id: sodaId, name: 'Guaraná 2L', price_cents: 1200, available: true },
+        }],
+      },
+    });
+  });
+
+  it('returns real catalog candidates even when the tenant has no recommendation rules', async () => {
+    const pizzaId = fixture.catalog.products[0]!.id;
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products.filter((product) => product.id !== '9d6e20a1-f611-4c9d-8d83-36a9889a9d72'), {
+        id: '9d6e20a1-f611-4c9d-8d83-36a9889a9d72',
+        categoryId: 'drinks',
+        name: 'Guaraná 2L',
+        slug: 'guarana-2l',
+        priceCents: 1200,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+      recommendationRules: [],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: pizzaId,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'recommend_products', query: 'Guaraná' });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toMatchObject({
+      total: 1,
+      catalog_active_total: 2,
+      recommendation_rules_present: false,
+      cart_context: { product_ids: [pizzaId], subtotal_cents: 11490 },
+      recommendations: [],
+    });
+    expect(result.data.products).toContainEqual({
+      id: '9d6e20a1-f611-4c9d-8d83-36a9889a9d72',
+      name: 'Guaraná 2L',
+      category: null,
+      description: null,
+      price_cents: 1200,
+      available: true,
+      modifier_groups: [],
+    });
+  });
+
+  it('provides tenant catalog candidates for broad semantic recommendations without business rules', async () => {
+    fixture.catalog = { ...fixture.catalog, recommendationRules: [] };
+    const result = await runFoodserviceAction(deps, {
+      action: 'recommend_products', query: 'Somos duas pessoas e queremos algo gostoso para jantar',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.recommendation_rules_present).toBe(false);
+    expect(result.data.products).toHaveLength(0);
+    expect(result.data.catalog_active_total).toBe(fixture.catalog.products.length);
+    expect(result.data.category_overview).toContainEqual(expect.objectContaining({
+      name: 'Pizzas', available_products: 1, min_price_cents: 11490, max_price_cents: 11490,
+      cheapest_product: { id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', name: 'Pizza Portuguesa Grande', price_cents: 11490 },
+    }));
+  });
+
+  it('returns only catalog alternatives below the last concrete price ceiling', async () => {
+    const drinkId = '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd2c';
+    fixture.catalog = {
+      ...fixture.catalog,
+      categories: [...fixture.catalog.categories, { id: 'drinks', name: 'Bebidas', slug: 'bebidas', description: null }],
+      products: [...fixture.catalog.products, {
+        id: drinkId,
+        categoryId: 'drinks',
+        name: 'Guaraná 2L',
+        slug: 'guarana-2l',
+        priceCents: 1200,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }, {
+        id: 'c2c2c2c2-1111-4111-8111-111111111111',
+        categoryId: 'drinks',
+        name: 'Refrigerante 2L',
+        slug: 'refrigerante-2l',
+        priceCents: 8900,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'recommend_products',
+      query: 'alternativa mais em conta',
+      priceCeilingCents: 5000,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        price_ceiling_cents: 5000,
+        price_alternatives: [{
+          category: 'Bebidas',
+          product: { id: drinkId, name: 'Guaraná 2L', price_cents: 1200, available: true },
+        }],
+      },
+    });
+    const serializedResult = JSON.stringify(result);
+    expect(serializedResult).not.toContain('Refrigerante 2L');
+    expect(serializedResult).not.toContain('Pizza Portuguesa Grande');
+  });
+
+  it('quotes multiple units with server catalog prices without mutating the cart', async () => {
+    const result = await runFoodserviceAction(deps, {
+      action: 'quote_items',
+      items: [{ productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 2 }],
+      budgetCents: 23000,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        items: [{
+          product_id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+          unit_price_cents: 11490,
+          quantity: 2,
+          line_total_cents: 22980,
+        }],
+        subtotal_cents: 22980,
+        budget_cents: 23000,
+        within_item_budget: true,
+        delivery_fee_included: false,
+      },
+    });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('refuses to quote products outside the active tenant catalog', async () => {
+    const result = await runFoodserviceAction(deps, {
+      action: 'quote_items',
+      items: [{ productId: '9d6e20a1-f611-4c9d-8d83-36e825badf44', quantity: 1 }],
+    });
+
+    expect(result).toEqual({ ok: false, error: { code: 'quote_product_unavailable' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('refuses a payment method selected by the model without an explicit inbound choice', async () => {
+    const result = await runFoodserviceAction(deps, {
+      action: 'set_checkout', paymentMethod: 'pix',
+    }, 'Quero entrega');
+    expect(result).toEqual({ ok: false, error: { code: 'payment_method_requires_explicit_user_choice' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('persists a payment choice only when the current customer message names it', async () => {
+    const result = await runFoodserviceAction(deps, {
+      action: 'set_checkout', paymentMethod: 'pix',
+    }, 'Prefiro pagar no Pix');
+    expect(result).toMatchObject({ ok: true, data: { payment_method: 'pix' } });
   });
 
   it('does not accept model supplied confirmation without explicit customer confirmation', async () => {
@@ -96,6 +354,43 @@ describe('Sarah foodservice structured actions', () => {
     expect(fixture.createOrder).not.toHaveBeenCalled();
   });
 
+  it('reports a selected payment preference without claiming money was collected', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'awaiting_confirmation',
+      cartItems: [{
+        externalProductId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+      fulfillment: 'pickup',
+      paymentMethod: 'pix',
+      confirmationToken: 'confirmation-token-test',
+    };
+    fixture.createOrder.mockResolvedValue({ orderId: 'order-test-1' });
+    fixture.resolveOrderProvider.mockResolvedValue('internal');
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return snapshot;
+    });
+
+    const result = await runFoodserviceAction(deps, { action: 'confirm_order' }, 'confirmo o pedido');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        order_created: true,
+        oms_status: 'pending',
+        payment_method_selected: true,
+        payment_recorded: false,
+        payment_status: 'not_collected',
+      },
+    });
+    fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
+  });
+
   it('validates required catalog modifiers and derives their price server-side', async () => {
     const product = fixture.catalog.products[0]!;
     const modifierId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';
@@ -116,12 +411,12 @@ describe('Sarah foodservice structured actions', () => {
 
     const missing = await runFoodserviceAction(deps, {
       action: 'add_item', productId: product.id, quantity: 1,
-    });
+    }, 'Quero uma Portuguesa Grande');
     expect(missing).toEqual({ ok: false, error: { code: 'modifier_selection_required' } });
 
     const selected = await runFoodserviceAction(deps, {
       action: 'add_item', productId: product.id, quantity: 1, modifierIds: [modifierId],
-    });
+    }, 'Quero uma Portuguesa Grande');
     expect(selected).toMatchObject({
       ok: true,
       data: {
