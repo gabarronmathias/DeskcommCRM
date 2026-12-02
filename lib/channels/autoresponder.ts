@@ -35,7 +35,10 @@
  *   S8 cta_promocional        "reserve", "garanta", "aproveite" + "!" (push pra ação)
  *   S9 ausencia_pergunta      NÃO contém "?" (autoresponder não pergunta de volta)
  *
- * Threshold: score >= 3 → autoresponder. Cada sinal que casa soma 1 ponto.
+ * Threshold: score >= 3 gera uma suspeita, mas a supressão exige também pelo
+ * menos um sinal de conteúdo afirmativo de automação. Timing, ausência de
+ * marcadores de resposta e ausência de pergunta são sinais fracos: sozinhos,
+ * não podem silenciar uma mensagem humana.
  *
  * O threshold foi calibrado no exemplo real da Paizzani (score ≈ 6/9) e nos
  * casos negativos documentados no brief: "Sim, tenho interesse" (score ≈ 1/9
@@ -251,8 +254,12 @@ export function classificarRespostaAutomatica(
   });
 
   const score = sinais.filter((s) => s.contribuiu).length;
+  // Evidência positiva de conteúdo automático. S1, S6 e S9 descrevem apenas
+  // timing/ausência; juntos, classificariam como bot mensagens humanas longas
+  // enviadas logo após uma resposta do negócio.
+  const temEvidenciaPositivaDeAutomacao = s3 || s4 || s8 || (s5 && s7);
   return {
-    isAutoresposta: score >= threshold,
+    isAutoresposta: score >= threshold && temEvidenciaPositivaDeAutomacao,
     score,
     threshold,
     sinais,

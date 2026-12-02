@@ -98,6 +98,19 @@ describe("classificarRespostaAutomatica", () => {
     expect(r.sinais.find((s) => s.codigo === "S6_ausencia_resposta")?.contribuiu).toBe(false);
   });
 
+  it("não silencia preferência humana longa logo após outbound por sinais fracos apenas", () => {
+    const texto = "Na verdade, hoje estou querendo comer alguma coisa com a minha esposa, mas ainda não sabemos o quê.";
+    const r = classificarRespostaAutomatica(texto, { msDesdeUltimoOutbound: 51_000 });
+
+    expect(r.score).toBe(3);
+    expect(r.isAutoresposta).toBe(false);
+    expect(r.sinais.filter((s) => s.contribuiu).map((s) => s.codigo)).toEqual([
+      "S1_timing_resposta",
+      "S6_ausencia_resposta",
+      "S9_ausencia_pergunta",
+    ]);
+  });
+
   it("cenário 1 sem timing: o score S1 (timing) é null-safe, mas outros sinais sustentam a decisão", () => {
     const texto = [
       "Eba! Você chegou na melhor Pizzaria de São José!",
