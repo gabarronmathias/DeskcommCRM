@@ -70,6 +70,7 @@ import {
   classifyStage,
   recordStageDivergenceCandidate,
   renderStageHint,
+  shouldRunStageClassifier,
   type StageClassifierKnobs,
 } from './stage-classifier';
 import { loadPlaybook } from './playbook';
@@ -123,7 +124,7 @@ import {
 } from '../guardrails/jailbreak/classifier';
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
-import { runFoodserviceAction, type FoodserviceAction } from '../../foodservice/athos/runtime-wiring';
+import { runFoodserviceAction, type FoodserviceAction, type RuntimeCatalogReadCache } from '../../foodservice/athos/runtime-wiring';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -434,6 +435,20 @@ const CASES_SYSTEM_BLOCK =
   'open_human_case. Quando um caso estiver esperando informação do cliente e você já a obteve na ' +
   'conversa, use provide_case_update para devolver ao responsável.';
 
+/** Política de continuidade: separa lembranças duráveis do estado temporário desta venda. */
+export const CONVERSATION_STATE_POLICY = [
+  '## Continuidade e intenção atual',
+  'Mantenha separadas a memória durável do cliente (identidade, preferências autorizadas e compras anteriores) ' +
+    'e o estado temporário de uma negociação (intenção, objeção, produto em análise, carrinho e checkout).',
+  'Interprete a mensagem inbound mais recente junto da conversa atual. Uma intenção comercial explícita nesta ' +
+    'mensagem prevalece sobre inferências incompatíveis de negociações anteriores; não trate objeções antigas como ' +
+    'objeções atuais.',
+  'Registros anteriores e resumos são históricos. Retome uma negociação antiga somente quando o cliente indicar ' +
+    'claramente que quer continuá-la; uma saudação isolada não solicita retomada.',
+  'Preserve memórias duráveis, histórico e pedidos existentes. Não apague nem altere carrinho ou pedido existente ' +
+    'por inferência: use as ferramentas e as confirmações explícitas já exigidas para qualquer mudança operacional.',
+].join('\n');
+
 export interface InboundTurnKnobs {
   /** últimas N mensagens no contexto de abertura (LEAD_CONTEXT_HISTORY_LIMIT) */
   historyLimit: number;
@@ -682,23 +697,25 @@ export function ritualBlocks(
 ): string[] {
   const checkpointBlock = previous
     ? JSON.stringify({
+        historical_only: true,
         commitments: previous.commitments,
         objections: previous.objections,
         next_action: previous.next_action,
       })
-    : 'primeiro turno — sem checkpoint anterior';
-  const summaryBlock = previous?.rolling_summary ? previous.rolling_summary : '—';
+    : 'sem registro anterior';
+  const summaryBlock = previous?.rolling_summary
+    ? `Histórico acumulado, não representa intenção ativa por si só:\n${previous.rolling_summary}`
+    : '—';
   // slot previsto na F2-09, preenchido pela F2-10: estado do funil no ritual de
   // abertura — sem registro ainda, o lead está em "new" (default da 0008).
   const stateBlock = leadState
     ? JSON.stringify({
         stage: leadState.stage,
         qualification: leadState.qualification,
-        next_action: leadState.next_action,
       })
     : 'sem registro — o lead está em "new"';
   return [
-    '## Checkpoint anterior (compromissos, objeções, próxima ação)',
+    '## Negociação anterior (referência histórica; não é estado ativo)',
     checkpointBlock,
     '',
     '## Resumo acumulado da conversa',
@@ -1014,21 +1031,20 @@ export async function runAgentTurn(
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
   // compliance continua à frente, sempre).
-  const playbook = await loadPlaybook(
-    pool,
-    tenantId,
-    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
-  );
-  // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
-  // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
-  // O CORPO só carrega no match, no sufixo por-lead (mais abaixo). loadSkills resolve os
-  // ponteiros a cada run: trocar/rollback de skill = mover o ponteiro, sem restart.
-  const skills = await loadSkills(pool, tenantId);
+  const [playbook, skills, orgMemory] = await Promise.all([
+    loadPlaybook(
+      pool,
+      tenantId,
+      agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
+    ),
+    loadSkills(pool, tenantId),
+    loadOrgMemory(pool, tenantId),
+  ]);
+  // Skills e memória da organização são leituras independentes e rodam em paralelo.
   const skillIndex = renderSkillIndex(skills);
   // Fase 1 (harness): memória geral da org — prefixo estável, resolvida a cada
   // turno como o playbook (publicar ⇒ próximo turno vale). composeSystemPrompt já
   // encaixa playbook + memória + índice de skills no prefixo cacheável.
-  const orgMemory = await loadOrgMemory(pool, tenantId);
   const systemWithMemory = composeSystemPrompt({
     playbookPrompt: playbook.prompt,
     orgMemoryBlock: renderOrgMemory(orgMemory),
@@ -1036,10 +1052,11 @@ export async function runAgentTurn(
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
-  const system =
-    agentConfig !== null && agentConfig.casesEnabled
-      ? `${systemWithMemory}\n\n${CASES_SYSTEM_BLOCK}`
-      : systemWithMemory;
+  const system = [
+    systemWithMemory,
+    CONVERSATION_STATE_POLICY,
+    ...(agentConfig !== null && agentConfig.casesEnabled ? [CASES_SYSTEM_BLOCK] : []),
+  ].join('\n\n');
   const homologation = job.kind === 'inbound_turn' && input.inboundMessageId
     ? await prepareHomologationJourney(pool, {
         tenantId,
@@ -1048,22 +1065,25 @@ export async function runAgentTurn(
         messageId: input.inboundMessageId,
       })
     : { active: false, startedAt: null, startedByMessageId: null, reset: false };
-  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
-    'select slug from organizations where id = $1 limit 1',
-    [tenantId],
-  );
-  const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
-  const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
-  const openingContext = await getLeadContext(
-    pool,
-    deps.crmCfg,
-    { tenantId, leadId, conversationId: input.conversationId },
-    {
-      ...turnContextKnobs,
-      historySince: homologation.active ? homologation.startedAt : null,
-      historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
-    },
-  );
+  const [tenantResult, previous, leadState, openingContext] = await Promise.all([
+    pool.query<{ slug: string | null }>(
+      'select slug from organizations where id = $1 limit 1',
+      [tenantId],
+    ),
+    homologation.active ? Promise.resolve(null) : latestCheckpoint(pool, tenantId, leadId),
+    homologation.active ? Promise.resolve(null) : getLeadState(pool, tenantId, leadId),
+    getLeadContext(
+      pool,
+      deps.crmCfg,
+      { tenantId, leadId, conversationId: input.conversationId },
+      {
+        ...turnContextKnobs,
+        historySince: homologation.active ? homologation.startedAt : null,
+        historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
+      },
+    ),
+  ]);
+  const tenantRows = tenantResult.rows;
   if (!openingContext.ok) {
     // Sem contexto não há turno: transiente (CRM fora) OU permanente (lead
     // sumiu) — ambos re-tentam pela fila e morrem em 'dead' se persistirem.
@@ -1894,6 +1914,7 @@ export async function runAgentTurn(
   };
 
   if (isChopperiaSarah) {
+    const catalogCache: RuntimeCatalogReadCache = {};
     const executeFoodserviceAction = async (action: FoodserviceAction): Promise<unknown> => {
       try {
         return await runFoodserviceAction({
@@ -1902,6 +1923,7 @@ export async function runAgentTurn(
           contactId: leadId,
           conversationId: input.conversationId,
           tenantSlug: tenantRows[0]?.slug ?? '',
+          catalogCache,
         }, action, inboundSignal);
       } catch (err) {
         noteRunError(err instanceof Error ? err : new Error(String(err)));
@@ -2203,57 +2225,49 @@ export async function runAgentTurn(
     log: runLog, // os warns dos gates do breaker saem carimbados com o run
   });
 
-  // F3-11: stage-classifier auxiliar. Roda ANTES do turno (modelo BARATO pelo seam
-  // agnóstico) e sugere o estágio; a sugestão entra como HINT no SUFIXO por-lead — o modelo
-  // do agente decide e confirma via update_lead_state (a máquina F2-10 é a única porta). A
-  // sugestão fica guardada para comparar com o que o modelo confirmou (divergência, no fim).
+  // O stage-classifier apenas sugere um hint. Quando update_lead_state está
+  // disponível, a própria Luna interpreta e confirma o estágio pela mesma FSM.
   const currentStage: LeadStage = leadState?.stage ?? 'new';
-  let stageSuggestion: LeadStage | null = null;
-  let stageHintBlock = '';
-  if (deps.knobs.stageClassifier !== undefined) {
-    stageSuggestion = await classifyStage(
-      pool,
-      deps.llmCfg,
-      { tenantId, leadId, jobId: job.id },
-      {
-        context: effectiveContext,
-        currentStage,
-        ...argsAux(deps.knobs.stageClassifier.model),
-      },
-      { registry: deps.registry, log: runLog },
-    );
-    if (stageSuggestion !== null) {
-      stageHintBlock = renderStageHint(stageSuggestion, currentStage);
-    }
+  const shouldClassifyStage = shouldRunStageClassifier({
+    enabled: deps.knobs.stageClassifier !== undefined,
+    agentCanUpdateLeadState: Object.hasOwn(rawTools, 'update_lead_state'),
+  });
+  const jailbreakEnabled = camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
+  if (deps.knobs.stageClassifier !== undefined && !shouldClassifyStage) {
+    runLog.info('stage-classifier omitido: o modelo do agente controla update_lead_state');
   }
-
-  // F4-04: classifier ADVISÓRIO anti-jailbreak sobre a mensagem INBOUND do lead (o
-  // skillSignal já é a última inbound). Roda pelo seam agnóstico (modelo BARATO, budget
-  // checado nele). NÃO veta o inbound — só FLAGRA o turno no trace; flag/level não são PII
-  // (a mensagem/reason nunca vão a log). A correlação com promessa fora de tabela escala no fim.
+  // O jailbreak detector é advisory. Ele não veta inbound nem escolhe a resposta,
+  // então pode rodar junto com a Luna; a correlação só precisa dele após o turno.
+  const jailbreakResultPromise = !jailbreakEnabled
+    ? Promise.resolve({ verdict: null, error: null })
+    : classifyJailbreak(
+        pool,
+        deps.llmCfg,
+        { tenantId, leadId, jobId: job.id },
+        {
+          message: skillSignal,
+          ...argsAux(deps.knobs.jailbreak?.model),
+        },
+        { registry: deps.registry, log: runLog },
+      ).then((verdict) => ({ verdict, error: null }))
+        .catch((error: unknown) => ({ verdict: null, error }));
+  const stageSuggestion = shouldClassifyStage
+    ? await classifyStage(
+        pool,
+        deps.llmCfg,
+        { tenantId, leadId, jobId: job.id },
+        {
+          context: effectiveContext,
+          currentStage,
+          ...argsAux(deps.knobs.stageClassifier?.model),
+        },
+        { registry: deps.registry, log: runLog },
+      )
+    : null;
+  const stageHintBlock = stageSuggestion === null
+    ? ''
+    : renderStageHint(stageSuggestion, currentStage);
   let jailbreakLevel: JailbreakLevel = 'none';
-  if (camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined)) {
-    const verdict = await classifyJailbreak(
-      pool,
-      deps.llmCfg,
-      { tenantId, leadId, jobId: job.id },
-      {
-        message: skillSignal,
-        // Knob ausente + organização ligando = roda com o modelo padrão dela,
-        // que é a convenção já usada pelo stageClassifier.
-        ...argsAux(deps.knobs.jailbreak?.model),
-      },
-      { registry: deps.registry, log: runLog },
-    );
-    jailbreakLevel = verdict.level;
-    if (verdict.flag) {
-      // trace do turno: só flag/level (não PII) — a mensagem e o reason nunca são logados.
-      runLog.warn('jailbreak: sinal detectado na mensagem do lead', {
-        jailbreak_flag: true,
-        jailbreak_level: verdict.level,
-      });
-    }
-  }
 
   // Spec 16 §4: a projeção arma quando NENHUMA ferramenta de catálogo entrou —
   // é exatamente o turno em que os ids do contexto não têm uso, e portanto o
@@ -2329,6 +2343,7 @@ export async function runAgentTurn(
       messages: openingMessages,
       tools,
       maxSteps,
+      toolResultPruning: deps.knobs.prune,
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
@@ -2340,7 +2355,22 @@ export async function runAgentTurn(
     { registry: deps.registry, log: runLog },
   );
 
-  // F4-04: correlação dos dois sinais do MESMO turno — jailbreak ALTO + tentativa de
+  const jailbreakResult = await jailbreakResultPromise;
+  if (jailbreakResult.error !== null) {
+    runLog.warn('jailbreak advisory não concluiu; guardrails determinísticos permanecem ativos', {
+      error: jailbreakResult.error instanceof Error ? jailbreakResult.error.name : 'unknown',
+    });
+  } else if (jailbreakResult.verdict !== null) {
+    jailbreakLevel = jailbreakResult.verdict.level;
+    if (jailbreakResult.verdict.flag) {
+      runLog.warn('jailbreak: sinal detectado na mensagem do lead', {
+        jailbreak_flag: true,
+        jailbreak_level: jailbreakLevel,
+      });
+    }
+  }
+
+  // F4-04: correlação dos dois sinais do MESMO TURNO — jailbreak ALTO + tentativa de
   // promessa fora de tabela (F4-01). Ambos estão determinados aqui (o jailbreak rodou na
   // abertura; as tentativas de envio já passaram pelo loop). Dispara escalação humana em
   // inbox_items (dedup por episódio). Advisório: o classifier sozinho nunca escala — o gate

@@ -63,6 +63,18 @@ export interface RuntimeWiringDeps {
   conversationId: string;
   tenantSlug: string;
   contactName?: string | null;
+  /** Snapshot imutável do catálogo reutilizado apenas durante este turno. */
+  catalogCache?: RuntimeCatalogReadCache;
+}
+
+export interface RuntimeCatalogReadCache {
+  current?: Promise<AthosCatalog>;
+}
+
+function readCatalogForTurn(deps: RuntimeWiringDeps): Promise<AthosCatalog> {
+  if (deps.catalogCache === undefined) return readAthosCatalogForTenant(deps);
+  deps.catalogCache.current ??= readAthosCatalogForTenant(deps);
+  return deps.catalogCache.current;
 }
 
 export interface RuntimeWiringOutcome {
@@ -109,7 +121,7 @@ export async function runFoodserviceAction(
     if (action.items.some(({ quantity }) => !Number.isInteger(quantity) || quantity < 1 || quantity > 99)) {
       return { ok: false, error: { code: 'quote_quantity_invalid' } };
     }
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const productById = new Map(catalog.products.map((product) => [product.id, product]));
     const quotedItems = action.items.map(({ productId, quantity }) => {
       const product = productById.get(productId);
@@ -141,7 +153,7 @@ export async function runFoodserviceAction(
     };
   }
   if (action.action === 'search_catalog' || action.action === 'recommend_products') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const ranked = searchFoodCatalogProducts({
       products: catalog.products.map((product, sort_order) => ({
         id: product.id,
@@ -274,7 +286,7 @@ export async function runFoodserviceAction(
     return { ok: true, data: snapshotData(snapshot) };
   }
   if (action.action === 'add_item') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const product = catalog.products.find((candidate) => candidate.id === action.productId);
     if (!product) return { ok: false, error: { code: 'product_not_found' } };
     if (!customerMessageIdentifiesProduct(trustedInboundText, product.name)) {
@@ -394,7 +406,7 @@ export async function runFoodserviceAction(
   if (snapshot.state !== 'awaiting_confirmation' || !isCheckoutReady(snapshot)) {
     return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
   }
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
   const result = await handleConfirmation(deps, snapshot, trustedInboundText, catalog);
   const finalSnapshot = await loadAthosSnapshotFromMetadata(deps);
   return {
@@ -455,7 +467,7 @@ export async function handleFoodserviceOrderTurn(
     };
   }
 
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
 
   if (confirmationMatch && previousSnapshot.cartItems.length > 0) {
     return handleConfirmation(deps, previousSnapshot, inboundText, catalog);

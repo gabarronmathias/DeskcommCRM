@@ -27,6 +27,7 @@ const fixture = vi.hoisted(() => ({
   persist: vi.fn(async (_deps: unknown, snapshot: unknown) => snapshot),
   createOrder: vi.fn(),
   resolveOrderProvider: vi.fn(),
+  catalogRead: vi.fn(),
 }));
 
 vi.mock('./runtime-repository', () => ({
@@ -37,7 +38,10 @@ vi.mock('./runtime-repository', () => ({
   persistAthosSnapshot: fixture.persist,
   persistPartySize: vi.fn(),
   resolveConfiguredOrderProvider: fixture.resolveOrderProvider,
-  readAthosCatalogForTenant: vi.fn(async () => fixture.catalog),
+  readAthosCatalogForTenant: vi.fn(async () => {
+    fixture.catalogRead();
+    return fixture.catalog;
+  }),
   loadFoodserviceOperationSettings: vi.fn(async () => ({
     service_areas: [], delivery_enabled: true, pickup_enabled: true,
     payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
@@ -67,6 +71,7 @@ describe('Sarah foodservice structured actions', () => {
     fixture.persist.mockClear();
     fixture.createOrder.mockClear();
     fixture.resolveOrderProvider.mockReset();
+    fixture.catalogRead.mockClear();
   });
 
   it('returns matching catalog data and records catalog price on cart mutation', async () => {
@@ -83,6 +88,18 @@ describe('Sarah foodservice structured actions', () => {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
     }, 'Quero uma Portuguesa Grande');
     expect(added).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 11490 }] } });
+  });
+
+  it('reuses one tenant-scoped catalog snapshot across actions in a single turn', async () => {
+    const catalogCache = {};
+    const turnDeps = { ...deps, catalogCache };
+    await runFoodserviceAction(turnDeps, { action: 'search_catalog', query: 'Portuguesa' });
+    await runFoodserviceAction(turnDeps, { action: 'recommend_products', query: 'Portuguesa' });
+    await runFoodserviceAction(turnDeps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Quero uma Portuguesa Grande');
+
+    expect(fixture.catalogRead).toHaveBeenCalledTimes(1);
   });
 
   it('prevents a repeated add from silently doubling an existing cart item', async () => {

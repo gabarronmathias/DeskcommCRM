@@ -29,6 +29,7 @@ import { resolveOrgLlmConfig, type LlmEdgeConfig, type LlmResolveOverride } from
 import { costCents } from "./pricing";
 import { createDefaultRegistry, type ProviderRegistry } from "./providers";
 import { buildStablePrefix, stablePrefixHash } from "./stable-prefix";
+import { prepareToolResultsForStep, type PruneToolResultsKnobs } from "../../agent/prune-tool-results";
 
 // Call sites FORA da camada importam os tipos daqui — nunca de 'ai' direto
 // (o seam é a única porta). `tool` idem: é como o agente define ToolSet sem
@@ -100,6 +101,8 @@ export interface RunModelCallInput {
    * agente), nunca constante.
    */
   maxSteps?: number;
+  /** Podar resultados grandes de ferramentas antigas enquanto o loop ainda está rodando. */
+  toolResultPruning?: PruneToolResultsKnobs;
   /**
    * Override de provider/credencial vindo da versão PUBLICADA do agente (Fase
    * 2B) — resolvido no seam, nunca no call site. Sem ele, config da org.
@@ -328,6 +331,14 @@ export async function runModelCall(
       messages: input.messages,
       tools: measuredTools,
       stopWhen: input.maxSteps === undefined ? undefined : stepCountIs(input.maxSteps),
+      ...(input.toolResultPruning !== undefined
+        ? {
+            prepareStep: ({ stepNumber, messages }) =>
+              stepNumber === 0
+                ? undefined
+                : { messages: prepareToolResultsForStep(messages, stepNumber, input.toolResultPruning!) },
+          }
+        : {}),
       temperature,
       topP,
       topK,
