@@ -34,6 +34,8 @@ export function searchFoodCatalogProducts(args: {
     .filter((category) => textMatches(args.term, `${category.name} ${category.description ?? ''}`))
     .map((category) => category.id));
 
+  const meaningfulQueryTokens = queryTokens.filter((token) => !CATALOG_QUERY_STOP_WORDS.has(token));
+
   return args.products
     .filter((product) => !args.availableOnly || product.is_available)
     .map((product) => {
@@ -41,8 +43,16 @@ export function searchFoodCatalogProducts(args: {
       const description = normalizeCatalogSearch(product.description ?? '');
       const exactName = name === term;
       const nameContains = name.includes(term);
-      const tokensInName = tokensMatch(queryTokens, canonicalTokens(name));
-      const descriptionMatch = textMatches(args.term, description);
+      const nameTokens = canonicalTokens(name);
+      const descriptionTokens = canonicalTokens(description);
+      // Customer queries are sentences, not catalog keys. Require every token
+      // only for an exact-ish short phrase; with natural language, score the
+      // meaningful terms that actually describe the requested product.
+      const tokensInName = meaningfulQueryTokens.length > 0
+        && (meaningfulQueryTokens.length <= 2
+          ? tokensMatch(meaningfulQueryTokens, nameTokens)
+          : meaningfulQueryTokens.some((token) => tokenMatches(token, nameTokens)));
+      const descriptionMatch = meaningfulQueryTokens.some((token) => tokenMatches(token, descriptionTokens));
       const categoryMatch = product.category_id !== null && matchingCategories.has(product.category_id);
       const score = exactName ? 1000
         : nameContains ? 800
@@ -58,6 +68,12 @@ export function searchFoodCatalogProducts(args: {
       || a.product.name.localeCompare(b.product.name, 'pt-BR')
       || a.product.id.localeCompare(b.product.id));
 }
+
+const CATALOG_QUERY_STOP_WORDS = new Set([
+  'a', 'as', 'o', 'os', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
+  'em', 'no', 'na', 'nos', 'nas', 'por', 'para', 'com', 'sem', 'e', 'ou', 'que',
+  'qual', 'quais', 'tem', 'voces', 'somos',
+]);
 
 export function normalizeCatalogSearch(value: string): string {
   return value
@@ -79,11 +95,13 @@ function textMatches(query: string, text: string): boolean {
 }
 
 function tokensMatch(queryTokens: ReadonlyArray<string>, targetTokens: ReadonlyArray<string>): boolean {
-  return queryTokens.length > 0 && queryTokens.every((queryToken) =>
-    targetTokens.some((targetToken) => targetToken === queryToken
-      || targetToken.startsWith(queryToken)
-      || (queryToken.length >= 4 && targetToken.includes(queryToken))),
-  );
+  return queryTokens.length > 0 && queryTokens.every((queryToken) => tokenMatches(queryToken, targetTokens));
+}
+
+function tokenMatches(queryToken: string, targetTokens: ReadonlyArray<string>): boolean {
+  return targetTokens.some((targetToken) => targetToken === queryToken
+    || targetToken.startsWith(queryToken)
+    || (queryToken.length >= 4 && targetToken.includes(queryToken)));
 }
 
 function canonicalTokens(value: string): string[] {

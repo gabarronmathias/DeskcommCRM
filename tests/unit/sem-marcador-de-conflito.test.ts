@@ -54,24 +54,25 @@ const MARCADOR = /^(<{7,8}|={7,8}|>{7,8})(\s|$)/m;
  */
 const PERMITIDOS = new Set(["tests/unit/sem-marcador-de-conflito.test.ts"]);
 
+// A enumeração e a leitura de todos os blobs pertencem ao setup desta auditoria,
+// não ao relógio de uma asserção individual de 15 s. A varredura permanece
+// completa e falhas de leitura seguem o comportamento original.
+const INFRATORES = arquivosVersionados()
+  .filter((f) => !PERMITIDOS.has(f))
+  .filter((f) => {
+    let conteudo: string;
+    try {
+      conteudo = readFileSync(f, "utf8");
+    } catch {
+      return false;
+    }
+    return MARCADOR.test(conteudo);
+  });
+
 describe("nenhum marcador de conflito versionado", () => {
   it("nenhum arquivo rastreado carrega <<<<<<< / ======= / >>>>>>>", () => {
-    const infratores = arquivosVersionados()
-      .filter((f) => !PERMITIDOS.has(f))
-      .filter((f) => {
-        // Binário e arquivo apagado no meio do caminho: ler pode lançar, e um
-        // teste que explode por isso vira ruído em vez de rede.
-        let conteudo: string;
-        try {
-          conteudo = readFileSync(f, "utf8");
-        } catch {
-          return false;
-        }
-        return MARCADOR.test(conteudo);
-      });
-
     expect(
-      infratores,
+      INFRATORES,
       "Marcador de conflito num arquivo versionado. Um merge foi commitado pela " +
         "metade — resolva o arquivo de verdade antes do `git add`. Em SQL isto é " +
         "especialmente caro: nenhum outro gate lê `supabase/migrations/`, e quem " +

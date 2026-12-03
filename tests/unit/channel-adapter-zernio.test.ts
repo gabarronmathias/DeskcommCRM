@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as DnsPromises from "node:dns/promises";
 
 /**
  * Adapter do canal intermediado — o transporte.
@@ -19,6 +20,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
+
+// DNS é uma dependência externa do guard SSRF. O teste do adapter deve ser
+// determinístico e exercitar separadamente o guard com respostas DNS controladas.
+const dnsMock = vi.hoisted(() => ({ lookup: vi.fn() }));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof DnsPromises>();
+  return {
+    ...actual,
+    lookup: dnsMock.lookup,
+    default: { ...actual, lookup: dnsMock.lookup },
+  };
+});
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 
@@ -55,6 +68,7 @@ const corpo = () => JSON.parse(ultimaChamada().init.body ?? "{}") as Record<stri
 
 beforeEach(() => {
   fetchMock.mockReset();
+  dnsMock.lookup.mockReset().mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
   credsRef.current = CREDS;
 });
 
@@ -362,6 +376,7 @@ describe("fetchInboundMedia não busca onde o payload mandar", () => {
       url: "https://zernio.com/api/v1/media/abc123",
     });
     expect(r.mime).toBe("image/png");
+    expect(dnsMock.lookup).toHaveBeenCalledWith("zernio.com", { all: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

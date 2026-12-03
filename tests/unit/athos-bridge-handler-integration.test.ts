@@ -89,12 +89,15 @@ vi.mock('../../lib/supabase/admin', () => ({
             slug: 'pizza-tropical-grande', description: null, emoji: null, price_cents: 11490,
             organization_id: baseDeps.organizationId, is_available: true,
           }],
+          food_recommendation_rules: [],
           food_modifier_groups: [],
           food_modifiers: [],
         };
         const query = {
           eq: (column: string, value: unknown) => { filters[column] = value; return query; },
           in: (column: string, values: readonly unknown[]) => { filters[column] = values; return query; },
+          order: () => query,
+          range: () => query,
           then: (resolve: (value: { data: unknown; error: null }) => unknown) => {
             const rows = (rowsByTable[table] ?? []).filter((row) =>
               Object.entries(filters).every(([column, value]) =>
@@ -260,7 +263,7 @@ function makeMockPool(options: MockPoolOptions = {}): pg.Pool {
         return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
       }
       if (trimmed.startsWith('insert into orders') && trimmed.includes("'deskcomm_food'")) {
-        const [orgId, externalId, contactId, totalCents, payloadJson] = params as [string, string, string, number, string];
+        const [orgId, externalId, contactId, totalCents, paymentMethod, payloadJson] = params as [string, string, string, number, string | null, string];
         const duplicate = orders.rows.find((r) => r['organization_id'] === orgId && r['external_provider'] === 'deskcomm_food' && r['external_id'] === externalId);
         if (duplicate) return { rows: [], rowCount: 0 };
         const row: Row = {
@@ -271,6 +274,7 @@ function makeMockPool(options: MockPoolOptions = {}): pg.Pool {
           external_id: externalId,
           status: 'pending',
           total_cents: totalCents,
+          payment_method: paymentMethod,
           payload: JSON.parse(payloadJson) as Record<string, unknown>,
           food_status: 'new',
         };
@@ -899,6 +903,7 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       status: 'pending',
       food_status: 'new',
       total_cents: 24000,
+      payment_method: 'pix',
     });
     expect(String(order.external_id)).toMatch(/^sarah-/);
     expect(order).not.toHaveProperty('athos_order_id');
@@ -911,6 +916,8 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
       subtotal_cents: 24000,
       total_cents: 24000,
       integration_status: 'not_applicable',
+      fulfillment: 'retirada',
+      payment_method: 'pix',
     });
     expect(tables.foodOrderItems.rows).toHaveLength(1);
     expect(tables.foodOrderItems.rows[0]).toMatchObject({

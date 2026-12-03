@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { generateText, stepCountIs, type ModelMessage, type ToolSet } from "ai";
+import { generateText, Output, stepCountIs, type ModelMessage, type StopCondition, type ToolSet } from "ai";
 import type pg from "pg";
 import { z } from "zod";
 
@@ -29,6 +29,7 @@ import { resolveOrgLlmConfig, type LlmEdgeConfig, type LlmResolveOverride } from
 import { costCents } from "./pricing";
 import { createDefaultRegistry, type ProviderRegistry } from "./providers";
 import { buildStablePrefix, stablePrefixHash } from "./stable-prefix";
+import { prepareToolResultsForStep, type PruneToolResultsKnobs } from "../../agent/prune-tool-results";
 
 // Call sites FORA da camada importam os tipos daqui — nunca de 'ai' direto
 // (o seam é a única porta). `tool` idem: é como o agente define ToolSet sem
@@ -100,16 +101,33 @@ export interface RunModelCallInput {
    * agente), nunca constante.
    */
   maxSteps?: number;
+  /** Podar resultados grandes de ferramentas antigas enquanto o loop ainda está rodando. */
+  toolResultPruning?: PruneToolResultsKnobs;
   /**
    * Override de provider/credencial vindo da versão PUBLICADA do agente (Fase
    * 2B) — resolvido no seam, nunca no call site. Sem ele, config da org.
    */
   llmOverride?: LlmResolveOverride;
+  /** Structured output stays on the shared provider/credential/cache/usage seam. */
+  outputSchema?: z.ZodTypeAny;
+  /** Stop only after one of these tools has returned `{ ok: true }`. */
+  stopAfterSuccessfulTools?: readonly string[];
 }
 
 export interface RunModelCallDeps {
   registry?: ProviderRegistry;
   log?: Logger;
+}
+
+function stopAfterSuccessfulTool(toolNames: readonly string[]): StopCondition<ToolSet> {
+  return ({ steps }) => {
+    const lastStep = steps.at(-1);
+    return lastStep?.toolResults.some((result) => {
+      if (!toolNames.includes(result.toolName)) return false;
+      return typeof result.output === "object" && result.output !== null &&
+        "ok" in result.output && result.output.ok === true;
+    }) ?? false;
+  };
 }
 
 function instrumentTools(
@@ -325,11 +343,27 @@ export async function runModelCall(
       system: prefix.system,
       messages: input.messages,
       tools: measuredTools,
-      stopWhen: input.maxSteps === undefined ? undefined : stepCountIs(input.maxSteps),
+      stopWhen: [
+        ...(input.maxSteps === undefined ? [] : [stepCountIs(input.maxSteps)]),
+        ...(input.stopAfterSuccessfulTools?.length
+          ? [stopAfterSuccessfulTool(input.stopAfterSuccessfulTools)]
+          : []),
+      ],
+      ...(input.toolResultPruning !== undefined
+        ? {
+            prepareStep: ({ stepNumber, messages }) =>
+              stepNumber === 0
+                ? undefined
+                : { messages: prepareToolResultsForStep(messages, stepNumber, input.toolResultPruning!) },
+          }
+        : {}),
       temperature,
       topP,
       topK,
       maxOutputTokens,
+      ...(input.outputSchema !== undefined
+        ? { output: Output.object({ schema: input.outputSchema }) }
+        : {}),
       ...(callConfig.provider === "openai" ? {
         providerOptions: {
           openai: {
@@ -339,11 +373,15 @@ export async function runModelCall(
           },
         },
       } : {}),
-      onStepFinish: ({ finishReason }) => {
+      onStepFinish: ({ finishReason, usage: stepUsage }) => {
         const now = Date.now();
         deps.log?.info("sarah latency: model step completed", {
           ...toolFields, provider: callConfig.provider, model: callModel, purpose,
           step_duration_ms: now - stepStartedAt, finish_reason: finishReason,
+          input_tokens: stepUsage.inputTokens ?? 0,
+          output_tokens: stepUsage.outputTokens ?? 0,
+          cache_read_tokens: stepUsage.inputTokenDetails.cacheReadTokens ?? 0,
+          cache_write_tokens: stepUsage.inputTokenDetails.cacheWriteTokens ?? 0,
         });
         stepStartedAt = now;
       },

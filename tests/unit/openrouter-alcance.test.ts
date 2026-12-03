@@ -34,9 +34,8 @@
  * grupo, o aviso não deve assustar com ele; no dia em que alcançar, o aviso
  * PRECISA assustar — e este teste é quem obriga a decidir isso conscientemente.
  */
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { extname, relative, resolve, sep } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -46,15 +45,29 @@ const RAIZ = resolve(__dirname, "../..");
 
 /** Arquivos de produção que importam o resolver (exclui testes e o próprio módulo). */
 function chamadoresDoResolver(): string[] {
-  const saida = execFileSync(
-    "git",
-    ["grep", "-l", "resolveLanguageModel", "--", "lib", "workers", "app", "scripts"],
-    { cwd: RAIZ, encoding: "utf8" },
-  );
-  return saida
-    .split("\n")
-    .filter(Boolean)
-    .filter((f) => !f.includes(".test.") && f !== "lib/ai/gateway.ts" && f !== "lib/env.ts");
+  const extensions = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs"]);
+  const ignoredDirectories = new Set([".git", ".next", "coverage", "dist", "node_modules"]);
+  const productionFiles: string[] = [];
+
+  function visit(directory: string): void {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const absolutePath = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (!ignoredDirectories.has(entry.name)) visit(absolutePath);
+        continue;
+      }
+      if (!entry.isFile() || !extensions.has(extname(entry.name)) || entry.name.includes(".test.")) continue;
+      productionFiles.push(absolutePath);
+    }
+  }
+
+  for (const root of ["lib", "workers", "app", "scripts"]) visit(resolve(RAIZ, root));
+
+  return productionFiles
+    .filter((file) => readFileSync(file, "utf8").includes("resolveLanguageModel"))
+    .map((file) => relative(RAIZ, file).split(sep).join("/"))
+    .filter((file) => file !== "lib/ai/gateway.ts" && file !== "lib/env.ts");
 }
 
 describe("alcance da OPENROUTER_API_KEY", () => {

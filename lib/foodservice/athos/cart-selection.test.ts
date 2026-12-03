@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AthosCatalog } from './athos-catalog';
-import { detectAndResolveCartSelection } from './cart-selection';
+import { customerMessageIdentifiesProduct, detectAndResolveCartSelection } from './cart-selection';
 
 const catalog: AthosCatalog = {
   tenantSlug: 'chopperia-do-gordo', tenantDisplayName: 'Chopperia do Gordo', tenantCurrency: 'BRL',
   freeShippingThresholdCents: null, whatsappNumber: null, categories: [],
+  recommendationRules: [],
   products: [
     { id: 'port-grande', categoryId: 'pizza', name: 'Pizza Portuguesa (Grande)', slug: 'portuguesa-grande', priceCents: 11490, description: null, emoji: null, modifierGroups: [] },
     { id: 'calab-grande', categoryId: 'pizza', name: 'Pizza Calabresa (Grande)', slug: 'calabresa-grande', priceCents: 11490, description: null, emoji: null, modifierGroups: [] },
@@ -50,5 +51,19 @@ describe('pizza catalog item resolution', () => {
     });
     expect(result.ambiguousNames).toEqual(['Pizza Calabresa']);
     expect(result.items).toEqual([]);
+  });
+});
+
+describe('catalog product selection integrity', () => {
+  it('recognizes a customer preference when the current message names the real catalog product', () => {
+    expect(customerMessageIdentifiesProduct('Eu prefiro Guaraná.', 'Guaraná 600 ml')).toBe(true);
+  });
+
+  it('does not treat rejection of an unspecified drink as acceptance of a recommendation', () => {
+    expect(customerMessageIdentifiesProduct('Não gosto dessa bebida. O que mais combina?', 'Guaraná 600 ml')).toBe(false);
+  });
+
+  it('identifies a chosen pizza without relying on a full catalog title match', () => {
+    expect(customerMessageIdentifiesProduct('Quero uma Portuguesa Grande', 'Pizza Portuguesa (Grande)')).toBe(true);
   });
 });

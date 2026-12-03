@@ -103,7 +103,7 @@ describe("last_human_decision no contexto do turno", () => {
     await getLeadContext(db as never, {} as never, ENTRADA, KNOBS);
     const busca = chamadas.find((c) => c.sql.includes("from crm_lead_activities"));
     expect(busca).toBeDefined();
-    expect(busca!.params).toEqual(["org-1", "contato-1"]);
+    expect(busca!.params).toEqual(["org-1", "contato-1", null]);
     expect(busca!.sql).toContain("organization_id = $1");
     expect(busca!.sql).toContain("contact_id = $2");
   });

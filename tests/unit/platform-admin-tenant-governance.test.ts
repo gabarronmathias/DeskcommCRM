@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-const root = existsSync(resolve(process.cwd(), "supabase/migrations/20261130120000_admin_governance_sarah.sql"))
+const migrationPath = "supabase/migrations/20261130120000_0186_platform_admin_tenant_governance_sarah.sql";
+const root = existsSync(resolve(process.cwd(), migrationPath))
   ? process.cwd()
   : resolve(process.cwd(), "DeskcommCRM-admin-governance");
-const migration = readFileSync(resolve(root, "supabase/migrations/20261130120000_admin_governance_sarah.sql"), "utf8");
+const migration = readFileSync(resolve(root, migrationPath), "utf8");
 const firstAdminRoute = readFileSync(resolve(root, "app/api/v1/admin/tenants/[id]/members/first-admin/route.ts"), "utf8");
 const sarahRoute = readFileSync(resolve(root, "app/api/v1/admin/tenants/[id]/sarah/route.ts"), "utf8");
 const promoteRoute = readFileSync(resolve(root, "app/api/v1/admin/tenants/[id]/members/[user_id]/role/route.ts"), "utf8");

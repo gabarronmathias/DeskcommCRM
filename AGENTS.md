@@ -146,6 +146,47 @@ verify, build-and-size, invariants, e2e, imagens-ok
    função exposta como RPC alcançável pela anon key. Detalhe em `CLAUDE.md`, item 9 da
    doutrina de Migrations.
 
+## Homologação e publicação da Sarah
+
+Aplicável às mudanças do Agent Engine e do atendimento comercial da Sarah. Leia também
+`CLAUDE.md`; esta seção registra o método e os gates específicos adquiridos na homologação.
+
+- **Harness:** `scripts/homologation/sarah/agent-engine-commercial-harness.mts` executa o
+  `createInboundTurnHandler`/Agent Engine real com Luna real, prompt v8 e catálogo sintético
+  equivalente. O tenant `bbbbbbbb-1111-4111-8111-111111111111`, banco/container de teste e
+  canal `isolated_capture_sink` são exclusivos do harness. Nunca apontar o runner ao banco,
+  tenant ou canal de produção.
+- **Outbound:** antes de cada execução, o harness testa e exige bloqueio de egress não OpenAI
+  e de `graph.facebook.com`; o sink apenas persiste/captura no banco isolado. Se o preflight
+  não provar o bloqueio, interromper antes de chamar o Agent Engine. Não enviar WhatsApp,
+  notificação ou pedido real em homologação.
+- **Context Engineering:** manter isolamento por tenant e conversa. Não usar preço escrito
+  pelo assistente como orçamento do cliente; teto monetário só pode decorrer de mensagem
+  inbound explícita. Carrinho/checkout são estado temporário; memória do cliente não deve ser
+  apagada como efeito de reset da jornada. Mensagens antigas não substituem a intenção atual.
+- **Prompt Engineering:** a LLM interpreta, recomenda e redige. Não acrescentar scripts,
+  respostas fixas ou ofertas compulsórias. Toda afirmação de item/preço/disponibilidade deve
+  ser ancorada no catálogo do tenant; não adicionar complemento sem aceitação clara. Respeitar
+  rapidez, preferência de item único, objeção e recusa sem insistir.
+- **Gates comportamentais e operacionais:** avaliar iniciativa espontânea e contextual,
+  naturalidade, relacionamento, contextualização, argumentação e respeito à preferência.
+  Confirmar catálogo ativo totalmente pesquisável, preço verídico, ausência de handoff automático
+  por item desconhecido antes de consentimento, pagamento explícito, nenhum pedido prematuro,
+  persistência completa no OMS isolado e silêncio depois de handoff humano. Typecheck, lint,
+  testes relevantes e CI não podem ser substituídos por notas qualitativas do harness.
+- **Instrumentação:** separar espera de fila, resolução/contexto, etapas e tokens da LLM,
+  ferramentas, persistência da resposta, checkpoint e transporte. Checkpoint posterior à resposta
+  não deve ser reportado como latência de resposta. O sink não mede transporte Meta real.
+- **Regra de parada:** quando houver limite explícito de até três homologações ou orçamento de
+  engenharia, respeitá-lo. Se qualquer rodada curta reprovar comportamento ou integridade,
+  preservar o candidato e reportar a evidência; não iniciar ciclo ilimitado nem novas metas de
+  latência/token.
+- **Publicação:** só publicar o candidato efetivamente homologado depois de revisar o diff e
+  passar gates completos, inclusive CI e imagens Linux de app, worker e scheduler. Registrar
+  SHA e digests imutáveis, backup e rollback; implantar por digest no VPS autorizado; confirmar
+  versões/health dos componentes e banco. Nunca usar `latest` para identificar o candidato.
+  Não publicar prompt nem enviar mensagem externa sem autorização expressa específica.
+
 ## Testes existentes (CONFIRMADO)
 
 Medido em 2026-08-14 @ `741c4ec8`, com o comando ao lado de cada número:

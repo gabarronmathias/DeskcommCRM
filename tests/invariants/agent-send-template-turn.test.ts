@@ -88,6 +88,7 @@ const CHECKPOINT = JSON.stringify({
   objections: [],
   next_action: null,
   rolling_summary: "turno de teste",
+  declaracao: { intencoes: [], promessas: [], nada_a_declarar: true },
 });
 
 const USO = {

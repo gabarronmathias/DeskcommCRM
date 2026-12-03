@@ -35,7 +35,7 @@ import {
   confirmAthosOrder,
   createConfirmationToken,
 } from './confirmation';
-import { detectAndResolveCartSelection } from './cart-selection';
+import { customerMessageIdentifiesProduct, detectAndResolveCartSelection } from './cart-selection';
 import { detectExplicitConfirmation } from './confirmation-detector';
 import {
   computeIdempotencyKeyFromConversation,
@@ -63,6 +63,20 @@ export interface RuntimeWiringDeps {
   conversationId: string;
   tenantSlug: string;
   contactName?: string | null;
+  /** Snapshot imutável do catálogo reutilizado apenas durante este turno. */
+  catalogCache?: RuntimeCatalogReadCache;
+  /** Relógio injetável para harnesses; produção usa o horário corrente. */
+  now?: Date;
+}
+
+export interface RuntimeCatalogReadCache {
+  current?: Promise<AthosCatalog>;
+}
+
+function readCatalogForTurn(deps: RuntimeWiringDeps): Promise<AthosCatalog> {
+  if (deps.catalogCache === undefined) return readAthosCatalogForTenant(deps);
+  deps.catalogCache.current ??= readAthosCatalogForTenant(deps);
+  return deps.catalogCache.current;
 }
 
 export interface RuntimeWiringOutcome {
@@ -77,7 +91,8 @@ export interface RuntimeWiringOutcome {
 
 export type FoodserviceAction =
   | { action: 'search_catalog'; query: string }
-  | { action: 'recommend_products'; query: string; excludeProductIds?: ReadonlyArray<string> }
+  | { action: 'recommend_products'; query: string; excludeProductIds?: ReadonlyArray<string>; priceCeilingCents?: number }
+  | { action: 'quote_items'; items: ReadonlyArray<{ productId: string; quantity: number }>; budgetCents?: number }
   | { action: 'get_cart' }
   | { action: 'add_item'; productId: string; quantity: number; notes?: ReadonlyArray<string>; modifierIds?: ReadonlyArray<string> }
   | { action: 'remove_item'; productId: string }
@@ -101,8 +116,46 @@ export async function runFoodserviceAction(
   trustedInboundText = '',
 ): Promise<FoodserviceActionResult> {
   const snapshot = await loadAthosSnapshotFromMetadata(deps);
+  if (action.action === 'quote_items') {
+    if (action.items.length === 0 || action.items.length > 10) {
+      return { ok: false, error: { code: 'quote_items_invalid' } };
+    }
+    if (action.items.some(({ quantity }) => !Number.isInteger(quantity) || quantity < 1 || quantity > 99)) {
+      return { ok: false, error: { code: 'quote_quantity_invalid' } };
+    }
+    const catalog = await readCatalogForTurn(deps);
+    const productById = new Map(catalog.products.map((product) => [product.id, product]));
+    const quotedItems = action.items.map(({ productId, quantity }) => {
+      const product = productById.get(productId);
+      if (!product) return null;
+      return {
+        product_id: product.id,
+        name: product.name,
+        unit_price_cents: product.priceCents,
+        quantity,
+        line_total_cents: product.priceCents * quantity,
+      };
+    });
+    if (quotedItems.some((item) => item === null)) {
+      return { ok: false, error: { code: 'quote_product_unavailable' } };
+    }
+    const validItems = quotedItems.filter((item): item is NonNullable<typeof item> => item !== null);
+    const totalCents = validItems.reduce((total, item) => total + item.line_total_cents, 0);
+    return {
+      ok: true,
+      data: {
+        items: validItems,
+        subtotal_cents: totalCents,
+        ...(action.budgetCents !== undefined ? {
+          budget_cents: action.budgetCents,
+          within_item_budget: totalCents <= action.budgetCents,
+        } : {}),
+        delivery_fee_included: false,
+      },
+    };
+  }
   if (action.action === 'search_catalog' || action.action === 'recommend_products') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const ranked = searchFoodCatalogProducts({
       products: catalog.products.map((product, sort_order) => ({
         id: product.id,
@@ -122,23 +175,126 @@ export async function runFoodserviceAction(
       availableOnly: true,
     });
     const excluded = new Set(action.action === 'recommend_products' ? action.excludeProductIds ?? [] : []);
-    const matches = ranked.filter(({ product }) => !excluded.has(product.id));
+    const matches = ranked.filter(({ product }) => !excluded.has(product.id)
+      && (action.action !== 'recommend_products' || action.priceCeilingCents === undefined
+        || product.price_cents < action.priceCeilingCents));
+    // The full result set remains available through search_catalog. For broad
+    // recommendation queries, avoid sending both a large lexical match list and
+    // the category candidate overview; that duplicate payload caused a second
+    // model round to re-query the same catalog and added thousands of input tokens.
+    const broadRecommendation = action.action === 'recommend_products' && matches.length > 12;
+    const includeCategoryOverview = action.action === 'recommend_products' &&
+      (matches.length === 0 || broadRecommendation);
+    const categoryOverview = includeCategoryOverview
+      ? catalog.categories.map((category) => {
+          const categoryProducts = catalog.products.filter((product) => product.categoryId === category.id
+            && (action.priceCeilingCents === undefined || product.priceCents < action.priceCeilingCents));
+          const prices = categoryProducts.map((product) => product.priceCents);
+          const cheapest = [...categoryProducts].sort(
+            (left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name),
+          )[0];
+          const candidateProducts = [...categoryProducts]
+            .sort((left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name))
+            .slice(0, 3)
+            .map((product) => ({
+              id: product.id,
+              name: product.name,
+              price_cents: product.priceCents,
+              available: true,
+              category: category.name,
+            }));
+          return {
+            category_id: category.id,
+            name: category.name,
+            available_products: categoryProducts.length,
+            recommendation_candidates: candidateProducts,
+            ...(cheapest ? {
+              cheapest_product: {
+                id: cheapest.id,
+                name: cheapest.name,
+                price_cents: cheapest.priceCents,
+              },
+            } : {}),
+            ...(prices.length > 0 ? {
+              min_price_cents: Math.min(...prices),
+              max_price_cents: Math.max(...prices),
+            } : {}),
+          };
+        })
+      : [];
+    const productById = new Map(catalog.products.map((product) => [product.id, product]));
+    const cartProductIds = new Set(snapshot.cartItems.map((item) => item.externalProductId));
+    const subtotalCents = computeTotalCents(snapshot.cartItems);
+    const relevantRules = action.action === 'recommend_products'
+      ? catalog.recommendationRules
+        .filter((rule) => rule.kind !== 'cart_goal')
+        .filter((rule) => rule.triggerProductId === null || cartProductIds.has(rule.triggerProductId))
+        .filter((rule) => rule.recommendedProductId !== null && !excluded.has(rule.recommendedProductId))
+        .filter((rule) => !cartProductIds.has(rule.recommendedProductId!))
+        .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name))
+      : [];
+    const toProductData = (productId: string) => {
+      const product = productById.get(productId);
+      if (!product) return null;
+      const category = catalog.categories.find((item) => item.id === product.categoryId)?.name;
+      return {
+        id: product.id,
+        name: product.name,
+        price_cents: product.priceCents,
+        available: true,
+        ...(category ? { category } : {}),
+        ...(product.description ? { description: product.description } : {}),
+        ...(product.modifierGroups.length > 0 ? { modifier_groups: product.modifierGroups } : {}),
+      };
+    };
+    const priceAlternatives = action.action === 'recommend_products' && action.priceCeilingCents !== undefined
+      ? catalog.categories.flatMap((category) => {
+          const cheapest = catalog.products
+            .filter((product) => product.categoryId === category.id
+              && product.priceCents < action.priceCeilingCents!
+              && !excluded.has(product.id))
+            .sort((left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name))[0];
+          return cheapest === undefined ? [] : [{
+            category_id: category.id,
+            category: category.name,
+            product: toProductData(cheapest.id),
+          }];
+        })
+      : [];
     return {
       ok: true,
       data: {
         total: matches.length,
-        products: matches.map(({ product: match }) => {
-          const product = catalog.products.find((candidate) => candidate.id === match.id)!;
-          return {
-            id: product.id,
-            name: product.name,
-            category: catalog.categories.find((category) => category.id === product.categoryId)?.name ?? null,
-            description: product.description,
-            price_cents: product.priceCents,
-            available: true,
-            modifier_groups: product.modifierGroups,
-          };
-        }),
+        ...(action.action === 'recommend_products' ? { catalog_active_total: catalog.products.length } : {}),
+        products: broadRecommendation
+          ? []
+          : matches.map(({ product }) => toProductData(product.id)),
+        ...(action.action === 'recommend_products' ? {
+          category_overview: categoryOverview,
+          ...(action.priceCeilingCents !== undefined ? {
+            price_ceiling_cents: action.priceCeilingCents,
+            price_alternatives: priceAlternatives,
+          } : {}),
+          recommendation_rules_present: relevantRules.length > 0,
+          cart_context: {
+            product_ids: [...cartProductIds],
+            subtotal_cents: subtotalCents,
+          },
+          recommendations: relevantRules.flatMap((rule) => {
+            const product = rule.recommendedProductId ? toProductData(rule.recommendedProductId) : null;
+            return product === null ? [] : [{
+              rule_id: rule.id,
+              kind: rule.kind,
+              name: rule.name,
+              trigger_product_id: rule.triggerProductId,
+              threshold_cents: rule.thresholdCents,
+              threshold_met: rule.thresholdCents === null || subtotalCents >= rule.thresholdCents,
+              priority: rule.priority,
+              benefit: rule.benefit,
+              product,
+            }];
+          }),
+        } : {}),
       },
     };
   }
@@ -146,15 +302,34 @@ export async function runFoodserviceAction(
     return { ok: true, data: snapshotData(snapshot) };
   }
   if (action.action === 'add_item') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const product = catalog.products.find((candidate) => candidate.id === action.productId);
     if (!product) return { ok: false, error: { code: 'product_not_found' } };
+    if (!customerMessageIdentifiesProduct(trustedInboundText, product.name)) {
+      return {
+        ok: false,
+        error: {
+          code: 'product_selection_not_in_current_message',
+          details: { product_id: product.id, product_name: product.name },
+        },
+      };
+    }
     if (!Number.isInteger(action.quantity) || action.quantity < 1 || action.quantity > 99) {
       return { ok: false, error: { code: 'invalid_quantity' } };
     }
     const nextBase = snapshot.state === 'completed' || snapshot.state === 'crm_recorded'
       ? emptyAthosOrderSnapshot()
       : snapshot;
+    const existingItem = nextBase.cartItems.find((item) => item.externalProductId === product.id);
+    if (existingItem) {
+      return {
+        ok: false,
+        error: {
+          code: 'product_already_in_cart',
+          details: { existing_quantity: existingItem.quantity, action_required: 'set_quantity_only_if_customer_requested_change' },
+        },
+      };
+    }
     const selectedModifierIds = new Set(action.modifierIds ?? []);
     const knownModifiers = product.modifierGroups.flatMap((group) => group.modifiers);
     if ([...selectedModifierIds].some((id) => !knownModifiers.some((modifier) => modifier.id === id))) {
@@ -221,7 +396,7 @@ export async function runFoodserviceAction(
     }
     if (action.address !== undefined) {
       if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
-      const address = validateAndQuoteAddress(action.address, next.cartItems, operation);
+      const address = validateAndQuoteAddress(action.address, next.cartItems, operation, deps.now);
       if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
       next.deliveryAddress = action.address.trim();
       next.deliveryCity = address.city;
@@ -229,6 +404,9 @@ export async function runFoodserviceAction(
       next.deliveryFeeCents = address.feeCents;
     }
     if (action.paymentMethod !== undefined) {
+      if (paymentMethodFromText(trustedInboundText) !== action.paymentMethod) {
+        return { ok: false, error: { code: 'payment_method_requires_explicit_user_choice' } };
+      }
       const configured = operation?.payment_methods ?? [];
       if (!configured.includes(action.paymentMethod)) return { ok: false, error: { code: 'payment_method_unavailable' } };
       next.paymentMethod = action.paymentMethod;
@@ -244,13 +422,24 @@ export async function runFoodserviceAction(
   if (snapshot.state !== 'awaiting_confirmation' || !isCheckoutReady(snapshot)) {
     return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
   }
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
   const result = await handleConfirmation(deps, snapshot, trustedInboundText, catalog);
   const finalSnapshot = await loadAthosSnapshotFromMetadata(deps);
   return {
     ok: result.errorCode === null,
     ...(result.errorCode === null
-      ? { data: { ...snapshotData(finalSnapshot), order_created: finalSnapshot.state === 'completed', order_id: finalSnapshot.crmOrderId ?? finalSnapshot.externalOrderId } }
+      ? {
+          data: {
+            ...snapshotData(finalSnapshot),
+            order_created: finalSnapshot.state === 'completed',
+            order_id: finalSnapshot.crmOrderId ?? finalSnapshot.externalOrderId,
+            oms_status: 'pending',
+            team_confirmation_required: true,
+            payment_method_selected: finalSnapshot.paymentMethod !== null,
+            payment_recorded: false,
+            payment_status: 'not_collected',
+          },
+        }
       : { error: { code: result.errorCode } }),
   } as FoodserviceActionResult;
 }
@@ -294,7 +483,7 @@ export async function handleFoodserviceOrderTurn(
     };
   }
 
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
 
   if (confirmationMatch && previousSnapshot.cartItems.length > 0) {
     return handleConfirmation(deps, previousSnapshot, inboundText, catalog);
@@ -303,14 +492,15 @@ export async function handleFoodserviceOrderTurn(
   const cartSelection = detectAndResolveCartSelection(inboundText, catalog);
   if (cartSelection.unresolvedNames.length > 0) {
     return {
-      handled: true,
-      responseText:
-        `Esse sabor (${cartSelection.unresolvedNames.join(', ')}) não apareceu no meu cardápio aqui agora. ` +
-        'Já deixei uma solicitação para a equipe confirmar para você. Ainda não registrei nenhum pedido.',
+      // Ausência no catálogo não é operação nem autorização para handoff. Deixe
+      // a LLM responder com alternativas verificadas; ela pode solicitar humano
+      // apenas quando a conversa ou a política operacional justificar.
+      handled: false,
+      responseText: '',
       partySize: previousSnapshot.partySize,
       cartItems: previousSnapshot.cartItems,
       state: previousSnapshot.state,
-      errorCode: 'athos_product_not_found',
+      errorCode: null,
       fulfillment: previousSnapshot.fulfillment,
     };
   }
@@ -571,7 +761,7 @@ async function progressCheckout(
   if (next.fulfillment === 'delivery' && next.deliveryAddress === null) {
     if (requestedFulfillment === null && isLikelyDeliveryAddress(inboundText)) {
       const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
-      const address = validateAndQuoteAddress(inboundText, next.cartItems, operation);
+      const address = validateAndQuoteAddress(inboundText, next.cartItems, operation, deps.now);
       if (address.kind === 'blocked') {
         await persistAthosSnapshot(deps, next);
         return outcome(next, 'Esse bairro não está na nossa área de entrega. Você prefere retirar no local?', 'delivery_area_blocked');
@@ -647,6 +837,7 @@ function validateAndQuoteAddress(
   address: string,
   items: ReadonlyArray<AthosCartItem>,
   operation: Awaited<ReturnType<typeof loadFoodserviceOperationSettings>>,
+  now?: Date,
 ): { kind: 'ok'; city: string; neighborhood: string; feeCents: number } | { kind: 'blocked' } | { kind: 'invalid' } {
   const normalizedAddress = normalizeAddress(address);
   if (operation?.delivery_enabled !== true || !operation.delivery_policy) return { kind: 'invalid' };
@@ -664,7 +855,7 @@ function validateAndQuoteAddress(
     subtotalCents: computeTotalCents(items),
     city,
     neighborhood,
-    at: new Date(),
+    at: now ?? new Date(),
   });
   if (!quote.eligible) return { kind: quote.reason === 'blocked_neighborhood' ? 'blocked' : 'invalid' };
   return { kind: 'ok', city, neighborhood, feeCents: quote.fee_cents };

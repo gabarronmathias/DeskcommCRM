@@ -75,6 +75,20 @@ export const declaracaoDoTurnoSchema = z
   })
   .strict();
 
+/** Shape completo de saída do Conversador. Todos os campos são obrigatórios para
+ * o JSON Schema estrito da OpenAI; a versão de leitura acima mantém defaults
+ * para checkpoints legados que não armazenaram prazo/listas. */
+export const declaracaoDoTurnoOutputSchema = z
+  .object({
+    intencoes: z.array(intencaoSchema),
+    promessas: z.array(z.object({
+      o_que: z.string().min(1).describe('o que foi prometido, como o lead entendeu'),
+      prazo: z.string().nullable().describe('data/hora ISO 8601 quando houver, senão null'),
+    }).strict()),
+    nada_a_declarar: z.boolean(),
+  })
+  .strict();
+
 export type Intencao = z.infer<typeof intencaoSchema>;
 export type Promessa = z.infer<typeof promessaSchema>;
 export type DeclaracaoDoTurno = z.infer<typeof declaracaoDoTurnoSchema>;

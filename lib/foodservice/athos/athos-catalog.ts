@@ -48,6 +48,17 @@ export interface AthosCatalogCategory {
   description: string | null;
 }
 
+export interface AthosCatalogRecommendationRule {
+  id: string;
+  kind: 'upsell' | 'cross_sell' | 'upgrade' | 'combo' | 'order_bump' | 'cart_goal';
+  name: string;
+  triggerProductId: string | null;
+  recommendedProductId: string | null;
+  thresholdCents: number | null;
+  priority: number;
+  benefit: string | null;
+}
+
 export interface AthosCatalog {
   tenantSlug: string;
   tenantDisplayName: string;
@@ -56,6 +67,7 @@ export interface AthosCatalog {
   whatsappNumber: string | null;
   categories: ReadonlyArray<AthosCatalogCategory>;
   products: ReadonlyArray<AthosCatalogProduct>;
+  recommendationRules: ReadonlyArray<AthosCatalogRecommendationRule>;
 }
 
 export async function fetchAthosCatalog(
@@ -150,13 +162,16 @@ async function fetchAgentCatalogByOrganization(
   organizationId: string,
   tenantSlug: string,
 ): Promise<AthosCatalog> {
-  const [organizationRows, categories, products] = await Promise.all([
+  const [organizationRows, categories, products, recommendationRules] = await Promise.all([
     unwrapAllRows(supabase.from('organizations').select('slug,display_name')
       .eq('id', organizationId), 'food_agent_organization_lookup_failed'),
     unwrapAllRows(supabase.from('food_categories').select('id,name,slug,description,organization_id,sort_order')
       .eq('organization_id', organizationId).eq('is_active', true), 'food_agent_categories_lookup_failed'),
     unwrapAllRows(supabase.from('food_products').select('id,category_id,name,slug,description,emoji,price_cents,organization_id,sort_order')
       .eq('organization_id', organizationId).eq('is_available', true), 'food_agent_products_lookup_failed'),
+    unwrapAllRows(supabase.from('food_recommendation_rules')
+      .select('id,kind,name,trigger_product_id,recommended_product_id,threshold_cents,priority,config')
+      .eq('organization_id', organizationId).eq('is_active', true), 'food_agent_recommendation_rules_lookup_failed'),
   ]);
   const organization = organizationRows[0];
   if (!organization) throw new Error('food_agent_organization_not_found');
@@ -209,6 +224,16 @@ async function fetchAgentCatalogByOrganization(
         })),
       })),
     })),
+    recommendationRules: recommendationRules.map((rule) => ({
+      id: stringValue(rule.id),
+      kind: recommendationKind(rule.kind),
+      name: stringValue(rule.name),
+      triggerProductId: nullableString(rule.trigger_product_id),
+      recommendedProductId: nullableString(rule.recommended_product_id),
+      thresholdCents: nullableNumber(rule.threshold_cents),
+      priority: numberValue(rule.priority),
+      benefit: nullableString((rule.config as Record<string, unknown> | null)?.benefit),
+    })),
   };
 }
 
@@ -236,6 +261,26 @@ function stringValue(value: unknown): string {
 
 function nullableString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function nullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const number = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function recommendationKind(value: unknown): AthosCatalogRecommendationRule['kind'] {
+  switch (value) {
+    case 'upsell':
+    case 'cross_sell':
+    case 'upgrade':
+    case 'combo':
+    case 'order_bump':
+    case 'cart_goal':
+      return value;
+    default:
+      throw new Error('food_agent_recommendation_rule_kind_invalid');
+  }
 }
 
 function numberValue(value: unknown): number {
@@ -278,6 +323,16 @@ interface RawCatalogShape {
       }>;
     }>;
   }>;
+  recommendation_rules?: Array<{
+    id: string;
+    kind: string;
+    name: string;
+    trigger_product_id: string | null;
+    recommended_product_id: string | null;
+    threshold_cents: number | null;
+    priority: number;
+    benefit?: string | null;
+  }>;
 }
 
 function normalizeCatalog(tenantSlug: string, raw: RawCatalogShape): AthosCatalog {
@@ -313,6 +368,16 @@ function normalizeCatalog(tenantSlug: string, raw: RawCatalogShape): AthosCatalo
           priceDeltaCents: m.price_delta_cents,
         })),
       })),
+    })),
+    recommendationRules: (raw.recommendation_rules ?? []).map((rule) => ({
+      id: rule.id,
+      kind: recommendationKind(rule.kind),
+      name: rule.name,
+      triggerProductId: rule.trigger_product_id,
+      recommendedProductId: rule.recommended_product_id,
+      thresholdCents: rule.threshold_cents,
+      priority: rule.priority,
+      benefit: rule.benefit ?? null,
     })),
   };
 }
