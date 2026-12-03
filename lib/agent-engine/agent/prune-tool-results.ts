@@ -112,3 +112,12 @@ export function pruneToolResults(messages: ModelMessage[], knobs: PruneToolResul
     return { ...m, content };
   });
 }
+
+/** Mantém a abertura intacta e poda resultados antigos antes de cada chamada seguinte. */
+export function prepareToolResultsForStep(
+  messages: ModelMessage[],
+  stepNumber: number,
+  knobs: PruneToolResultsKnobs,
+): ModelMessage[] {
+  return stepNumber === 0 ? messages : pruneToolResults(messages, knobs);
+}

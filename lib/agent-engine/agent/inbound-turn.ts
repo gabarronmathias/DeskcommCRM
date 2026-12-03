@@ -70,6 +70,7 @@ import {
   classifyStage,
   recordStageDivergenceCandidate,
   renderStageHint,
+  shouldRunStageClassifier,
   type StageClassifierKnobs,
 } from './stage-classifier';
 import { loadPlaybook } from './playbook';
@@ -118,12 +119,13 @@ import {
   JAILBREAK_ESCALATION_LEVEL,
   classifyJailbreak,
   escalateJailbreakPromise,
+  hasJailbreakSignal,
   type JailbreakClassifierKnobs,
   type JailbreakLevel,
 } from '../guardrails/jailbreak/classifier';
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
-import { runFoodserviceAction, type FoodserviceAction } from '../../foodservice/athos/runtime-wiring';
+import { runFoodserviceAction, type FoodserviceAction, type RuntimeCatalogReadCache } from '../../foodservice/athos/runtime-wiring';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -205,27 +207,26 @@ export const AGENT_TOOL_DEFS = {
   },
   search_knowledge: {
     description:
-      'Busca na BASE DE CONHECIMENTO da organização (FAQ, políticas, catálogo) os trechos mais ' +
-      'relevantes para uma pergunta. Use ANTES de responder qualquer dúvida factual sobre produto, ' +
-      'preço, prazo, política ou funcionamento — responda com base nos trechos retornados e não ' +
-      'invente o que não encontrar. Sem resultados, não afirme que alguém vai confirmar: solicite ' +
-      'o handoff humano antes de prometer verificação da equipe.',
+      'Busca trechos da base deste tenant para dúvidas factuais. Use os resultados como evidência e não ' +
+      'invente o que não encontrar. Resultado vazio não aciona handoff por si só: ofereça alternativa ' +
+      'verificada ou peça esclarecimento; solicite humano quando o cliente pedir ou a política exigir.',
     inputSchema: z.object({
       query: z.string().min(2).describe('a pergunta ou termos a buscar, em pt-br'),
     }).passthrough(),
   },
   request_human_handoff: {
     description:
-      'Solicita que um ATENDENTE HUMANO assuma a conversa. Use quando o lead pedir para falar com ' +
-      'uma pessoa, quando a situação exigir alguém humano (reclamação séria, questão jurídica/financeira ' +
-      'sensível) ou quando você atingir o limite do que pode resolver. O runtime agenda o handoff para ' +
-      'depois da resposta deste turno. Envie antes uma mensagem curta, factual e útil ao cliente; depois ' +
-      'dela o runtime silencia o agente nos próximos turnos.',
+      'Solicita que uma pessoa assuma a conversa após pedido explícito do cliente ou situação excepcional ' +
+      'de segurança/alergia, reclamação séria ou assunto jurídico/financeiro sensível. Produto ausente ou ' +
+      'busca vazia não autoriza transferência: ofereça confirmar com a equipe e aguarde consentimento. ' +
+      'Informe basis somente para uma exceção real que não seja apenas a ausência do produto. O runtime agenda o handoff após a resposta.',
     // Schema LARGO para o SDK (o modelo vê o campo); a validação REAL é a whitelist .strict()
     // + guard de prototype pollution dentro de applyRequestHumanHandoff — campo extra/forjado
     // vira erro de ENSINO ao modelo, nunca exceção do SDK nem strip silencioso.
     inputSchema: z.object({
       reason: z.string().optional().describe('por que passar ao humano (curto)'),
+      basis: z.enum(['safety_or_allergy', 'serious_complaint', 'sensitive_legal_or_financial']).optional()
+        .describe('base excepcional de política, quando aplicável'),
     }).passthrough(),
   },
   read_skill_reference: {
@@ -281,7 +282,7 @@ export const AGENT_TOOL_DEFS = {
     }).passthrough(),
   },
   foodservice_search_catalog: {
-    description: 'Busca literal, por nome parcial ou por categoria no catálogo ativo deste tenant e retorna os dados oficiais, sem paginação. Para pedidos amplos, comparação de orçamento ou recomendação sem produto/categoria definida, consulte primeiro foodservice_recommend_products, que retorna o menor produto de cada categoria e permite decidir onde pesquisar; depois use esta ferramenta para carregar todos os candidatos da categoria selecionada.',
+    description: 'Busca exaustivamente no catálogo ativo deste tenant por nome, parte do nome, categoria ou descrição. Retorna IDs e preços oficiais de todos os matches; use para pedidos específicos ou para detalhar a categoria escolhida.',
     inputSchema: z.object({ query: z.string().min(1) }).strict(),
   },
   foodservice_read_cart: {
@@ -289,7 +290,7 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Consulte esta ferramenta para encontrar candidatos reais do catálogo que combinem com produto, carrinho, contexto e preferências. Use conhecimento gastronômico geral, mas só recomende produtos e preços retornados por ferramentas. products contém todos os matches disponíveis, sem paginação. Para pedidos amplos ou sem match literal, use category_overview para escolher categorias e depois foodservice_search_catalog para recuperar todos os candidatos da categoria. Ao oferecer alternativa de menor preço, compare com o último preço concreto e passe price_ceiling_cents para obter apenas itens mais baratos em price_alternatives. Para informar o total de uma cesta, multiplicidades ou comparação com orçamento, use foodservice_quote_items; nunca some de cabeça. recommendations contém regras comerciais cadastradas, quando existirem; lista vazia não impede recomendação. Nunca invente ingrediente, popularidade, promoção ou atributo específico do estabelecimento.',
+    description: 'Encontra candidatos reais para produto, carrinho, contexto e preferências. Matches literais retornam todos os produtos ativos; pedidos amplos retornam até três candidatos reais por categoria para recomendar sem nova busca redundante. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items; para alternativas mais baratas informe price_ceiling_cents.',
     inputSchema: z.object({
       query: z.string().min(1),
       exclude_product_ids: z.array(z.string().uuid()).optional(),
@@ -297,14 +298,14 @@ export const AGENT_TOOL_DEFS = {
     }).strict(),
   },
   foodservice_quote_items: {
-    description: 'Calcula, sem alterar o carrinho, o subtotal exato de produtos e quantidades usando preços ativos do catálogo deste tenant. Use antes de afirmar total de combinações, várias unidades ou adequação ao orçamento. O resultado não inclui taxa de entrega nem garante que uma porção sirva determinada quantidade de pessoas.',
+    description: 'Calcula subtotais exatos de itens e quantidades com preços ativos do tenant, sem alterar o carrinho. Não inclui frete nem confirma tamanho de porção.',
     inputSchema: z.object({
       items: z.array(z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict()).min(1).max(10),
       budget_cents: z.number().int().min(0).optional(),
     }).strict(),
   },
   foodservice_add_item: {
-    description: 'Adiciona produto selecionado pelo ID do catálogo. Use somente quando a mensagem atual do cliente identificar o produto e demonstrar intenção de pedir; uma pergunta ou recusa não é aceite. O servidor exige que a mensagem atual identifique o nome do produto, além de validar tenant, preço e quantidade. Adicione antes de recomendar complementos. Não chame novamente para item que já consta no carrinho; o servidor rejeita duplicação. Só altere quantidade com foodservice_set_quantity quando o cliente pedir mudança explícita.',
+    description: 'Adiciona por ID e preço do catálogo somente quando a mensagem atual identifica o produto e demonstra intenção de pedir. O servidor valida tenant, seleção, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
@@ -316,11 +317,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra no checkout cada dado novo de entrega/retirada, endereço ou preferência de pagamento informado explicitamente pelo cliente nesta mensagem. Chame esta ferramenta antes de dizer que o dado foi anotado ou validado; aguarde ok:true e use os campos retornados. O servidor valida disponibilidade, região, frete e payment_method; pagamento é apenas preferência, nunca cobrança ou pagamento recebido.',
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
   },
   foodservice_confirm_order: {
-    description: 'Cria no OMS um pedido com status pending somente quando o checkout está completo e a última mensagem inbound confiável do cliente contém confirmação explícita. order_created indica que o registro foi persistido; isso não significa que a equipe aceitou o pedido. payment_method_selected é a preferência registrada, não uma cobrança: nunca diga que houve pagamento recebido ou processado.',
+    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
     inputSchema: z.object({}).strict(),
   },
 } as const;
@@ -433,6 +434,20 @@ const CASES_SYSTEM_BLOCK =
   'com o lead, não silencia. NUNCA prometa ao lead que um humano vai verificar/resolver sem antes chamar ' +
   'open_human_case. Quando um caso estiver esperando informação do cliente e você já a obteve na ' +
   'conversa, use provide_case_update para devolver ao responsável.';
+
+/** Política de continuidade: separa lembranças duráveis do estado temporário desta venda. */
+export const CONVERSATION_STATE_POLICY = [
+  '## Continuidade e intenção atual',
+  'Mantenha separadas a memória durável do cliente (identidade, preferências autorizadas e compras anteriores) ' +
+    'e o estado temporário de uma negociação (intenção, objeção, produto em análise, carrinho e checkout).',
+  'Interprete a mensagem inbound mais recente junto da conversa atual. Uma intenção comercial explícita nesta ' +
+    'mensagem prevalece sobre inferências incompatíveis de negociações anteriores; não trate objeções antigas como ' +
+    'objeções atuais.',
+  'Registros anteriores e resumos são históricos. Retome uma negociação antiga somente quando o cliente indicar ' +
+    'claramente que quer continuá-la; uma saudação isolada não solicita retomada.',
+  'Preserve memórias duráveis, histórico e pedidos existentes. Não apague nem altere carrinho ou pedido existente ' +
+    'por inferência: use as ferramentas e as confirmações explícitas já exigidas para qualquer mudança operacional.',
+].join('\n');
 
 export interface InboundTurnKnobs {
   /** últimas N mensagens no contexto de abertura (LEAD_CONTEXT_HISTORY_LIMIT) */
@@ -682,23 +697,25 @@ export function ritualBlocks(
 ): string[] {
   const checkpointBlock = previous
     ? JSON.stringify({
+        historical_only: true,
         commitments: previous.commitments,
         objections: previous.objections,
         next_action: previous.next_action,
       })
-    : 'primeiro turno — sem checkpoint anterior';
-  const summaryBlock = previous?.rolling_summary ? previous.rolling_summary : '—';
+    : 'sem registro anterior';
+  const summaryBlock = previous?.rolling_summary
+    ? `Histórico acumulado, não representa intenção ativa por si só:\n${previous.rolling_summary}`
+    : '—';
   // slot previsto na F2-09, preenchido pela F2-10: estado do funil no ritual de
   // abertura — sem registro ainda, o lead está em "new" (default da 0008).
   const stateBlock = leadState
     ? JSON.stringify({
         stage: leadState.stage,
         qualification: leadState.qualification,
-        next_action: leadState.next_action,
       })
     : 'sem registro — o lead está em "new"';
   return [
-    '## Checkpoint anterior (compromissos, objeções, próxima ação)',
+    '## Negociação anterior (referência histórica; não é estado ativo)',
     checkpointBlock,
     '',
     '## Resumo acumulado da conversa',
@@ -1014,21 +1031,23 @@ export async function runAgentTurn(
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
   // compliance continua à frente, sempre).
-  const playbook = await loadPlaybook(
-    pool,
-    tenantId,
-    agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
-  );
+  const [playbook, skills, orgMemory] = await Promise.all([
+    loadPlaybook(
+      pool,
+      tenantId,
+      agentConfig !== null ? { agentLayer: agentConfig.systemPrompt } : undefined,
+    ),
+    loadSkills(pool, tenantId),
+    loadOrgMemory(pool, tenantId),
+  ]);
   // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
   // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
   // O CORPO só carrega no match, no sufixo por-lead (mais abaixo). loadSkills resolve os
   // ponteiros a cada run: trocar/rollback de skill = mover o ponteiro, sem restart.
-  const skills = await loadSkills(pool, tenantId);
   const skillIndex = renderSkillIndex(skills);
   // Fase 1 (harness): memória geral da org — prefixo estável, resolvida a cada
   // turno como o playbook (publicar ⇒ próximo turno vale). composeSystemPrompt já
   // encaixa playbook + memória + índice de skills no prefixo cacheável.
-  const orgMemory = await loadOrgMemory(pool, tenantId);
   const systemWithMemory = composeSystemPrompt({
     playbookPrompt: playbook.prompt,
     orgMemoryBlock: renderOrgMemory(orgMemory),
@@ -1036,10 +1055,11 @@ export async function runAgentTurn(
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
-  const system =
-    agentConfig !== null && agentConfig.casesEnabled
-      ? `${systemWithMemory}\n\n${CASES_SYSTEM_BLOCK}`
-      : systemWithMemory;
+  const system = [
+    systemWithMemory,
+    CONVERSATION_STATE_POLICY,
+    ...(agentConfig !== null && agentConfig.casesEnabled ? [CASES_SYSTEM_BLOCK] : []),
+  ].join('\n\n');
   const homologation = job.kind === 'inbound_turn' && input.inboundMessageId
     ? await prepareHomologationJourney(pool, {
         tenantId,
@@ -1048,22 +1068,25 @@ export async function runAgentTurn(
         messageId: input.inboundMessageId,
       })
     : { active: false, startedAt: null, startedByMessageId: null, reset: false };
-  const { rows: tenantRows } = await pool.query<{ slug: string | null }>(
-    'select slug from organizations where id = $1 limit 1',
-    [tenantId],
-  );
-  const previous = homologation.active ? null : await latestCheckpoint(pool, tenantId, leadId);
-  const leadState = homologation.active ? null : await getLeadState(pool, tenantId, leadId);
-  const openingContext = await getLeadContext(
-    pool,
-    deps.crmCfg,
-    { tenantId, leadId, conversationId: input.conversationId },
-    {
-      ...turnContextKnobs,
-      historySince: homologation.active ? homologation.startedAt : null,
-      historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
-    },
-  );
+  const [tenantResult, previous, leadState, openingContext] = await Promise.all([
+    pool.query<{ slug: string | null }>(
+      'select slug from organizations where id = $1 limit 1',
+      [tenantId],
+    ),
+    homologation.active ? Promise.resolve(null) : latestCheckpoint(pool, tenantId, leadId),
+    homologation.active ? Promise.resolve(null) : getLeadState(pool, tenantId, leadId),
+    getLeadContext(
+      pool,
+      deps.crmCfg,
+      { tenantId, leadId, conversationId: input.conversationId },
+      {
+        ...turnContextKnobs,
+        historySince: homologation.active ? homologation.startedAt : null,
+        historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
+      },
+    ),
+  ]);
+  const tenantRows = tenantResult.rows;
   if (!openingContext.ok) {
     // Sem contexto não há turno: transiente (CRM fora) OU permanente (lead
     // sumiu) — ambos re-tentam pela fila e morrem em 'dead' se persistirem.
@@ -1255,6 +1278,7 @@ export async function runAgentTurn(
   // enviar em seguida. A solicitação explícita do cliente continua sendo tratada
   // pelo caminho determinístico anterior, antes de qualquer chamada à LLM.
   const pendingHumanHandoff: { current: { reason?: string } | null } = { current: null };
+  let emptyChopperiaCatalogResultThisTurn = false;
   // Spec 15 (Wave 4 lê este flag): true quando open_human_case abriu um caso NESTE
   // turno — aqui só declara e seta; o consumo (ex.: guardrail de promessa) é da Wave 4.
   let openedCaseThisTurn = false;
@@ -1883,6 +1907,15 @@ export async function runAgentTurn(
             error: { code: 'invalid_payload', message: 'informe somente o motivo breve do handoff humano.' },
           };
         }
+        if (isChopperiaSarah && emptyChopperiaCatalogResultThisTurn) {
+          return {
+            ok: false,
+            error: {
+              code: 'catalog_miss_requires_customer_consent',
+              message: 'A transferência não pode se apoiar em uma busca vazia no catálogo, mesmo com basis. Informe que não encontrou o produto e pergunte se o cliente quer que a equipe confirme; não diga que o encaminhamento ocorreu. Se houver uma situação excepcional independente da ausência do produto, trate-a em um turno próprio.',
+            },
+          };
+        }
         pendingHumanHandoff.current = parsed.data;
         return {
           ok: true,
@@ -1894,15 +1927,31 @@ export async function runAgentTurn(
   };
 
   if (isChopperiaSarah) {
+    const catalogCache: RuntimeCatalogReadCache = {};
     const executeFoodserviceAction = async (action: FoodserviceAction): Promise<unknown> => {
       try {
-        return await runFoodserviceAction({
+        const result = await runFoodserviceAction({
           pool,
           organizationId: tenantId,
           contactId: leadId,
           conversationId: input.conversationId,
           tenantSlug: tenantRows[0]?.slug ?? '',
+          catalogCache,
+          now: clock(),
         }, action, inboundSignal);
+        const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
+          ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])
+              .some((category) => (category.recommendation_candidates?.length ?? 0) > 0)
+          : false;
+        if (
+          result.ok &&
+          (action.action === 'search_catalog' || action.action === 'recommend_products') &&
+          result.data.total === 0 &&
+          !categoryCandidates
+        ) {
+          emptyChopperiaCatalogResultThisTurn = true;
+        }
+        return result;
       } catch (err) {
         noteRunError(err instanceof Error ? err : new Error(String(err)));
         return { ok: false, error: { code: 'foodservice_action_failed' } };
@@ -2208,52 +2257,55 @@ export async function runAgentTurn(
   // do agente decide e confirma via update_lead_state (a máquina F2-10 é a única porta). A
   // sugestão fica guardada para comparar com o que o modelo confirmou (divergência, no fim).
   const currentStage: LeadStage = leadState?.stage ?? 'new';
-  let stageSuggestion: LeadStage | null = null;
-  let stageHintBlock = '';
-  if (deps.knobs.stageClassifier !== undefined) {
-    stageSuggestion = await classifyStage(
-      pool,
-      deps.llmCfg,
-      { tenantId, leadId, jobId: job.id },
-      {
-        context: effectiveContext,
-        currentStage,
-        ...argsAux(deps.knobs.stageClassifier.model),
-      },
-      { registry: deps.registry, log: runLog },
-    );
-    if (stageSuggestion !== null) {
-      stageHintBlock = renderStageHint(stageSuggestion, currentStage);
-    }
+  const shouldClassifyStage = shouldRunStageClassifier({
+    enabled: deps.knobs.stageClassifier !== undefined,
+    agentCanUpdateLeadState: Object.hasOwn(rawTools, 'update_lead_state'),
+  });
+  const jailbreakEnabled = camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
+  // O stage-classifier apenas sugere um hint. Quando update_lead_state está
+  // disponível, a Luna já interpreta e confirma o estágio pela mesma FSM; chamar
+  // outro modelo repetiria trabalho no caminho crítico. O auxiliar segue ativo nos
+  // runs sem ferramenta de estado.
+  if (deps.knobs.stageClassifier !== undefined && !shouldClassifyStage) {
+    runLog.info('stage-classifier omitido: o modelo do agente controla update_lead_state');
   }
-
-  // F4-04: classifier ADVISÓRIO anti-jailbreak sobre a mensagem INBOUND do lead (o
-  // skillSignal já é a última inbound). Roda pelo seam agnóstico (modelo BARATO, budget
-  // checado nele). NÃO veta o inbound — só FLAGRA o turno no trace; flag/level não são PII
-  // (a mensagem/reason nunca vão a log). A correlação com promessa fora de tabela escala no fim.
+  // O jailbreak detector é advisory: não veta inbound nem escolhe resposta. Ele
+  // pode executar em paralelo com a resposta; seu resultado só é necessário depois
+  // para a correlação com a tentativa de promessa fora de tabela.
+  const runJailbreakClassifier = jailbreakEnabled && hasJailbreakSignal(skillSignal);
+  if (jailbreakEnabled && !runJailbreakClassifier) {
+    runLog.info('jailbreak advisory omitido: mensagem sem sinal lexical de injeção', { kind: job.kind });
+  }
+  const jailbreakResultPromise = !runJailbreakClassifier
+    ? Promise.resolve({ verdict: null, error: null })
+    : classifyJailbreak(
+        pool,
+        deps.llmCfg,
+        { tenantId, leadId, jobId: job.id },
+        {
+          message: skillSignal,
+          ...argsAux(deps.knobs.jailbreak?.model),
+        },
+        { registry: deps.registry, log: runLog },
+      ).then((verdict) => ({ verdict, error: null }))
+        .catch((error: unknown) => ({ verdict: null, error }));
+  const stageSuggestion = shouldClassifyStage
+    ? await classifyStage(
+        pool,
+        deps.llmCfg,
+        { tenantId, leadId, jobId: job.id },
+        {
+          context: effectiveContext,
+          currentStage,
+          ...argsAux(deps.knobs.stageClassifier?.model),
+        },
+        { registry: deps.registry, log: runLog },
+      )
+    : null;
+  const stageHintBlock = stageSuggestion === null
+    ? ''
+    : renderStageHint(stageSuggestion, currentStage);
   let jailbreakLevel: JailbreakLevel = 'none';
-  if (camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined)) {
-    const verdict = await classifyJailbreak(
-      pool,
-      deps.llmCfg,
-      { tenantId, leadId, jobId: job.id },
-      {
-        message: skillSignal,
-        // Knob ausente + organização ligando = roda com o modelo padrão dela,
-        // que é a convenção já usada pelo stageClassifier.
-        ...argsAux(deps.knobs.jailbreak?.model),
-      },
-      { registry: deps.registry, log: runLog },
-    );
-    jailbreakLevel = verdict.level;
-    if (verdict.flag) {
-      // trace do turno: só flag/level (não PII) — a mensagem e o reason nunca são logados.
-      runLog.warn('jailbreak: sinal detectado na mensagem do lead', {
-        jailbreak_flag: true,
-        jailbreak_level: verdict.level,
-      });
-    }
-  }
 
   // Spec 16 §4: a projeção arma quando NENHUMA ferramenta de catálogo entrou —
   // é exatamente o turno em que os ids do contexto não têm uso, e portanto o
@@ -2328,7 +2380,9 @@ export async function runAgentTurn(
       system,
       messages: openingMessages,
       tools,
+      stopAfterSuccessfulTools: ['send_message', 'send_template'],
       maxSteps,
+      toolResultPruning: deps.knobs.prune,
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
@@ -2340,9 +2394,25 @@ export async function runAgentTurn(
     { registry: deps.registry, log: runLog },
   );
 
+  const jailbreakResult = await jailbreakResultPromise;
+  if (jailbreakResult.error !== null) {
+    runLog.warn('jailbreak advisory não concluiu; guardrails determinísticos permanecem ativos', {
+      error: jailbreakResult.error instanceof Error ? jailbreakResult.error.name : 'unknown',
+    });
+  } else if (jailbreakResult.verdict !== null) {
+    jailbreakLevel = jailbreakResult.verdict.level;
+    if (jailbreakResult.verdict.flag) {
+      // trace do turno: só flag/level (não PII) — a mensagem e o reason nunca são logados.
+      runLog.warn('jailbreak: sinal detectado na mensagem do lead', {
+        jailbreak_flag: true,
+        jailbreak_level: jailbreakLevel,
+      });
+    }
+  }
+
   // F4-04: correlação dos dois sinais do MESMO turno — jailbreak ALTO + tentativa de
-  // promessa fora de tabela (F4-01). Ambos estão determinados aqui (o jailbreak rodou na
-  // abertura; as tentativas de envio já passaram pelo loop). Dispara escalação humana em
+  // promessa fora de tabela (F4-01). O resultado advisory chega em paralelo; as tentativas
+  // de envio já passaram pelo loop. Dispara escalação humana em
   // inbox_items (dedup por episódio). Advisório: o classifier sozinho nunca escala — o gate
   // determinístico é que confirma a promessa indevida. Feito antes do runError/veto para
   // não se perder num turno que falha o envio depois.

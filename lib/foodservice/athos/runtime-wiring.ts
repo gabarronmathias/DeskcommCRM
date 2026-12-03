@@ -63,6 +63,20 @@ export interface RuntimeWiringDeps {
   conversationId: string;
   tenantSlug: string;
   contactName?: string | null;
+  /** Snapshot imutável do catálogo reutilizado apenas durante este turno. */
+  catalogCache?: RuntimeCatalogReadCache;
+  /** Relógio injetável para harnesses; produção usa o horário corrente. */
+  now?: Date;
+}
+
+export interface RuntimeCatalogReadCache {
+  current?: Promise<AthosCatalog>;
+}
+
+function readCatalogForTurn(deps: RuntimeWiringDeps): Promise<AthosCatalog> {
+  if (deps.catalogCache === undefined) return readAthosCatalogForTenant(deps);
+  deps.catalogCache.current ??= readAthosCatalogForTenant(deps);
+  return deps.catalogCache.current;
 }
 
 export interface RuntimeWiringOutcome {
@@ -109,7 +123,7 @@ export async function runFoodserviceAction(
     if (action.items.some(({ quantity }) => !Number.isInteger(quantity) || quantity < 1 || quantity > 99)) {
       return { ok: false, error: { code: 'quote_quantity_invalid' } };
     }
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const productById = new Map(catalog.products.map((product) => [product.id, product]));
     const quotedItems = action.items.map(({ productId, quantity }) => {
       const product = productById.get(productId);
@@ -141,7 +155,7 @@ export async function runFoodserviceAction(
     };
   }
   if (action.action === 'search_catalog' || action.action === 'recommend_products') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const ranked = searchFoodCatalogProducts({
       products: catalog.products.map((product, sort_order) => ({
         id: product.id,
@@ -177,10 +191,21 @@ export async function runFoodserviceAction(
           const cheapest = [...categoryProducts].sort(
             (left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name),
           )[0];
+          const candidateProducts = [...categoryProducts]
+            .sort((left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name))
+            .slice(0, 3)
+            .map((product) => ({
+              id: product.id,
+              name: product.name,
+              price_cents: product.priceCents,
+              available: true,
+              category: category.name,
+            }));
           return {
             category_id: category.id,
             name: category.name,
             available_products: categoryProducts.length,
+            recommendation_candidates: candidateProducts,
             ...(cheapest ? {
               cheapest_product: {
                 id: cheapest.id,
@@ -209,14 +234,15 @@ export async function runFoodserviceAction(
     const toProductData = (productId: string) => {
       const product = productById.get(productId);
       if (!product) return null;
+      const category = catalog.categories.find((item) => item.id === product.categoryId)?.name;
       return {
         id: product.id,
         name: product.name,
-        category: catalog.categories.find((category) => category.id === product.categoryId)?.name ?? null,
-        description: product.description,
         price_cents: product.priceCents,
         available: true,
-        modifier_groups: product.modifierGroups,
+        ...(category ? { category } : {}),
+        ...(product.description ? { description: product.description } : {}),
+        ...(product.modifierGroups.length > 0 ? { modifier_groups: product.modifierGroups } : {}),
       };
     };
     const priceAlternatives = action.action === 'recommend_products' && action.priceCeilingCents !== undefined
@@ -274,7 +300,7 @@ export async function runFoodserviceAction(
     return { ok: true, data: snapshotData(snapshot) };
   }
   if (action.action === 'add_item') {
-    const catalog = await readAthosCatalogForTenant(deps);
+    const catalog = await readCatalogForTurn(deps);
     const product = catalog.products.find((candidate) => candidate.id === action.productId);
     if (!product) return { ok: false, error: { code: 'product_not_found' } };
     if (!customerMessageIdentifiesProduct(trustedInboundText, product.name)) {
@@ -368,7 +394,7 @@ export async function runFoodserviceAction(
     }
     if (action.address !== undefined) {
       if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
-      const address = validateAndQuoteAddress(action.address, next.cartItems, operation);
+      const address = validateAndQuoteAddress(action.address, next.cartItems, operation, deps.now);
       if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
       next.deliveryAddress = action.address.trim();
       next.deliveryCity = address.city;
@@ -394,7 +420,7 @@ export async function runFoodserviceAction(
   if (snapshot.state !== 'awaiting_confirmation' || !isCheckoutReady(snapshot)) {
     return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
   }
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
   const result = await handleConfirmation(deps, snapshot, trustedInboundText, catalog);
   const finalSnapshot = await loadAthosSnapshotFromMetadata(deps);
   return {
@@ -455,7 +481,7 @@ export async function handleFoodserviceOrderTurn(
     };
   }
 
-  const catalog = await readAthosCatalogForTenant(deps);
+  const catalog = await readCatalogForTurn(deps);
 
   if (confirmationMatch && previousSnapshot.cartItems.length > 0) {
     return handleConfirmation(deps, previousSnapshot, inboundText, catalog);
@@ -464,14 +490,15 @@ export async function handleFoodserviceOrderTurn(
   const cartSelection = detectAndResolveCartSelection(inboundText, catalog);
   if (cartSelection.unresolvedNames.length > 0) {
     return {
-      handled: true,
-      responseText:
-        `Esse sabor (${cartSelection.unresolvedNames.join(', ')}) não apareceu no meu cardápio aqui agora. ` +
-        'Já deixei uma solicitação para a equipe confirmar para você. Ainda não registrei nenhum pedido.',
+      // Ausência no catálogo não é operação nem autorização para handoff. Deixe
+      // a LLM responder com alternativas verificadas; ela pode solicitar humano
+      // apenas quando a conversa ou a política operacional justificar.
+      handled: false,
+      responseText: '',
       partySize: previousSnapshot.partySize,
       cartItems: previousSnapshot.cartItems,
       state: previousSnapshot.state,
-      errorCode: 'athos_product_not_found',
+      errorCode: null,
       fulfillment: previousSnapshot.fulfillment,
     };
   }
@@ -732,7 +759,7 @@ async function progressCheckout(
   if (next.fulfillment === 'delivery' && next.deliveryAddress === null) {
     if (requestedFulfillment === null && isLikelyDeliveryAddress(inboundText)) {
       const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
-      const address = validateAndQuoteAddress(inboundText, next.cartItems, operation);
+      const address = validateAndQuoteAddress(inboundText, next.cartItems, operation, deps.now);
       if (address.kind === 'blocked') {
         await persistAthosSnapshot(deps, next);
         return outcome(next, 'Esse bairro não está na nossa área de entrega. Você prefere retirar no local?', 'delivery_area_blocked');
@@ -808,6 +835,7 @@ function validateAndQuoteAddress(
   address: string,
   items: ReadonlyArray<AthosCartItem>,
   operation: Awaited<ReturnType<typeof loadFoodserviceOperationSettings>>,
+  now?: Date,
 ): { kind: 'ok'; city: string; neighborhood: string; feeCents: number } | { kind: 'blocked' } | { kind: 'invalid' } {
   const normalizedAddress = normalizeAddress(address);
   if (operation?.delivery_enabled !== true || !operation.delivery_policy) return { kind: 'invalid' };
@@ -825,7 +853,7 @@ function validateAndQuoteAddress(
     subtotalCents: computeTotalCents(items),
     city,
     neighborhood,
-    at: new Date(),
+    at: now ?? new Date(),
   });
   if (!quote.eligible) return { kind: quote.reason === 'blocked_neighborhood' ? 'blocked' : 'invalid' };
   return { kind: 'ok', city, neighborhood, feeCents: quote.fee_cents };

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 import type { AthosCatalog } from './athos-catalog';
+import type { FoodserviceOperationSettings } from './runtime-repository';
 import { emptyAthosOrderSnapshot } from './order-state';
 
 const fixture = vi.hoisted(() => ({
@@ -27,6 +28,8 @@ const fixture = vi.hoisted(() => ({
   persist: vi.fn(async (_deps: unknown, snapshot: unknown) => snapshot),
   createOrder: vi.fn(),
   resolveOrderProvider: vi.fn(),
+  catalogRead: vi.fn(),
+  operation: {} as FoodserviceOperationSettings,
 }));
 
 vi.mock('./runtime-repository', () => ({
@@ -37,14 +40,14 @@ vi.mock('./runtime-repository', () => ({
   persistAthosSnapshot: fixture.persist,
   persistPartySize: vi.fn(),
   resolveConfiguredOrderProvider: fixture.resolveOrderProvider,
-  readAthosCatalogForTenant: vi.fn(async () => fixture.catalog),
-  loadFoodserviceOperationSettings: vi.fn(async () => ({
-    service_areas: [], delivery_enabled: true, pickup_enabled: true,
-    payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
-  })),
+  readAthosCatalogForTenant: vi.fn(async () => {
+    fixture.catalogRead();
+    return fixture.catalog;
+  }),
+  loadFoodserviceOperationSettings: vi.fn(async () => fixture.operation),
 }));
 
-import { runFoodserviceAction } from './runtime-wiring';
+import { handleFoodserviceOrderTurn, runFoodserviceAction } from './runtime-wiring';
 
 const baseCatalog = fixture.catalog;
 const deps = {
@@ -64,9 +67,14 @@ describe('Sarah foodservice structured actions', () => {
       recommendationRules: [],
     };
     fixture.snapshot = emptyAthosOrderSnapshot();
+    fixture.operation = {
+      service_areas: [], delivery_enabled: true, pickup_enabled: true,
+      payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+    };
     fixture.persist.mockClear();
     fixture.createOrder.mockClear();
     fixture.resolveOrderProvider.mockReset();
+    fixture.catalogRead.mockClear();
   });
 
   it('returns matching catalog data and records catalog price on cart mutation', async () => {
@@ -83,6 +91,64 @@ describe('Sarah foodservice structured actions', () => {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
     }, 'Quero uma Portuguesa Grande');
     expect(added).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 11490 }] } });
+  });
+
+  it('returns an unresolved product request to the Agent Engine without automatic handoff', async () => {
+    const result = await handleFoodserviceOrderTurn(deps, 'Quero uma Pizza de Alcachofra Grande');
+    expect(result).toMatchObject({ handled: false, responseText: '', errorCode: null });
+    expect(fixture.persist).not.toHaveBeenCalled();
+    expect(fixture.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('uses the injected test clock so delivery quotes are equivalent across harness runs', async () => {
+    fixture.operation = {
+      service_areas: ['Jacareí'], delivery_enabled: true, pickup_enabled: true,
+      payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+      delivery_policy: {
+        timezone: 'America/Sao_Paulo', threshold_cents: 10_000,
+        up_to_threshold_fee_cents: 1_000, weekday_before_cutoff_fee_cents: 500,
+        weekday_from_cutoff_fee_cents: 0, weekend_fee_cents: 0,
+        cutoff_local_time: '19:00', blocked_neighborhoods: [],
+      },
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      fulfillment: 'delivery',
+      cartItems: [{
+        externalProductId: fixture.catalog.products[0]!.id,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const address = 'Rua das Flores, 10, Centro, Jacareí';
+    const beforeCutoff = await runFoodserviceAction(
+      { ...deps, now: new Date('2026-11-27T21:59:00Z') },
+      { action: 'set_checkout', address },
+      address,
+    );
+    expect(beforeCutoff).toMatchObject({ ok: true, data: { delivery_fee_cents: 500 } });
+
+    const atCutoff = await runFoodserviceAction(
+      { ...deps, now: new Date('2026-11-27T22:00:00Z') },
+      { action: 'set_checkout', address },
+      address,
+    );
+    expect(atCutoff).toMatchObject({ ok: true, data: { delivery_fee_cents: 0 } });
+  });
+
+  it('reuses one tenant-scoped catalog snapshot across read-only actions in a single turn', async () => {
+    const catalogCache = {};
+    const turnDeps = { ...deps, catalogCache };
+    await runFoodserviceAction(turnDeps, { action: 'search_catalog', query: 'Portuguesa' });
+    await runFoodserviceAction(turnDeps, { action: 'recommend_products', query: 'Portuguesa' });
+    await runFoodserviceAction(turnDeps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Quero uma Portuguesa Grande');
+
+    expect(fixture.catalogRead).toHaveBeenCalledTimes(1);
   });
 
   it('prevents a repeated add from silently doubling an existing cart item', async () => {
@@ -212,11 +278,8 @@ describe('Sarah foodservice structured actions', () => {
     expect(result.data.products).toContainEqual({
       id: '9d6e20a1-f611-4c9d-8d83-36a9889a9d72',
       name: 'Guaraná 2L',
-      category: null,
-      description: null,
       price_cents: 1200,
       available: true,
-      modifier_groups: [],
     });
   });
 
@@ -233,6 +296,13 @@ describe('Sarah foodservice structured actions', () => {
     expect(result.data.category_overview).toContainEqual(expect.objectContaining({
       name: 'Pizzas', available_products: 1, min_price_cents: 11490, max_price_cents: 11490,
       cheapest_product: { id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', name: 'Pizza Portuguesa Grande', price_cents: 11490 },
+      recommendation_candidates: [{
+        id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+        name: 'Pizza Portuguesa Grande',
+        price_cents: 11490,
+        available: true,
+        category: 'Pizzas',
+      }],
     }));
   });
 
