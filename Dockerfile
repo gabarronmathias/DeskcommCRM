@@ -38,11 +38,10 @@ ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL \
     NEXT_TELEMETRY_DISABLED=1 \
     NODE_OPTIONS=--max-old-space-size=4096
 
-# Turbopack (`pnpm build`): ~4min vs ~34min do webpack num VPS. O bloco `webpack:`
-# do Sentry (tree-shake + upload de sourcemap em build-time) é ignorado, mas o
-# Sentry RUNTIME segue ativo (DSN hardcoded nas configs). Sourcemap upload é
-# concern só da Vercel; aqui o ganho de tempo de build é o que importa pro leigo.
-RUN pnpm build
+# Next 16.3 has an intermittent Turbopack failure resolving next/font/google
+# assets. Webpack is the supported stable fallback; only the Docker release build
+# uses it, while the normal local `build` script remains unchanged.
+RUN pnpm exec next build --webpack
 
 # ---- runner: imagem slim de produção ----
 FROM node:22-alpine AS runner
