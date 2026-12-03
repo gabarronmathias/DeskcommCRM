@@ -43,6 +43,14 @@ export interface StageClassifierKnobs {
   model?: string;
 }
 
+/** O agente já é o classificador quando a máquina de estágio está disponível como tool. */
+export function shouldRunStageClassifier(input: {
+  enabled: boolean;
+  agentCanUpdateLeadState: boolean;
+}): boolean {
+  return input.enabled && !input.agentCanUpdateLeadState;
+}
+
 /** Instrução FIXA do classificador — marcador estável (como CHECKPOINT_INSTRUCTION) p/ os testes. */
 export const STAGE_CLASSIFIER_INSTRUCTION =
   'Você é um classificador auxiliar de estágio de funil de vendas (NÃO responde ao lead). ' +

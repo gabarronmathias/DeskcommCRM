@@ -23,6 +23,16 @@ import { describe, expect, it } from "vitest";
 
 const RAIZ = process.cwd();
 
+// A listagem completa custa dezenas de segundos neste checkout Windows. Ela é
+// invariável durante um arquivo de teste; reutilizar o snapshot evita executar
+// `git ls-files` uma vez por documento sem reduzir a cobertura.
+const ARQUIVOS_VERSIONADOS = execFileSync("git", ["ls-files", "-z"], {
+  cwd: RAIZ,
+  encoding: "utf8",
+})
+  .split("\0")
+  .filter(Boolean);
+
 /** Subpastas reais de `evidence/` — o discriminador do caminho relativo. */
 const SUBPASTAS = new Set(
   fs
@@ -33,6 +43,9 @@ const SUBPASTAS = new Set(
 
 /** Tudo que o git ENTREGA — não o que o disco tem. */
 function versionados(padrao: string): string[] {
+  if (padrao === ".") return ARQUIVOS_VERSIONADOS;
+  if (padrao === "evidence/") return ARQUIVOS_VERSIONADOS.filter((arquivo) => arquivo.startsWith("evidence/"));
+  if (padrao === "*.md") return ARQUIVOS_VERSIONADOS.filter((arquivo) => arquivo.endsWith(".md"));
   return execFileSync("git", ["ls-files", padrao], { cwd: RAIZ, encoding: "utf8" })
     .split("\n")
     .filter(Boolean);
@@ -248,7 +261,7 @@ describe("evidência citada", () => {
       const caminho = path.join(RAIZ, doc);
       expect(fs.existsSync(caminho), `${doc} está em git ls-files e não existe no disco`).toBe(true);
 
-      const entregues = new Set(versionados("."));
+      const entregues = new Set(ARQUIVOS_VERSIONADOS);
       const mortas = refsNormalizadas(doc).filter((ref) => !entregues.has(ref));
 
       if (LEGADO.has(doc)) {

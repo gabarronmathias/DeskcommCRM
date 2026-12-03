@@ -240,6 +240,7 @@ export async function performHumanHandoff(
 /** Whitelist EXATA do payload da tool (mesmo padrão .strict() da F2-10/F3-02). */
 export const requestHumanHandoffInputSchema = z.strictObject({
   reason: z.string().min(1).max(500).optional(),
+  basis: z.enum(['safety_or_allergy', 'serious_complaint', 'sensitive_legal_or_financial']).optional(),
 });
 
 const PAYLOAD_TEACHING =

@@ -8,6 +8,7 @@ import {
   type DeclaracaoDoTurno,
 } from "@/lib/agent-engine/agent/declaracao";
 import {
+  checkpointModelOutputSchema,
   CHECKPOINT_INSTRUCTION,
   parseCheckpointText,
 } from "@/lib/agent-engine/agent/inbound-turn";
@@ -53,6 +54,28 @@ describe("declaração do turno — o contrato", () => {
   });
 
   describe("validação", () => {
+    it("a saída estruturada do fechamento exige prazo explícito ou null", () => {
+      const base = {
+        commitments: [],
+        objections: [],
+        next_action: null,
+        rolling_summary: "",
+        declaracao: {
+          intencoes: [],
+          promessas: [{ o_que: "vou verificar e te aviso" }],
+          nada_a_declarar: false,
+        },
+      };
+      expect(checkpointModelOutputSchema.safeParse(base).success).toBe(false);
+      expect(checkpointModelOutputSchema.safeParse({
+        ...base,
+        declaracao: {
+          ...base.declaracao,
+          promessas: [{ o_que: "vou verificar e te aviso", prazo: null }],
+        },
+      }).success).toBe(true);
+    });
+
     it("campo extra é REJEITADO — o modelo inventar estrutura vira erro de ensino, não strip silencioso", () => {
       const r = declaracaoDoTurnoSchema.safeParse({
         intencoes: [],

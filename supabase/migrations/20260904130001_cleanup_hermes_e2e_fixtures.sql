@@ -42,16 +42,41 @@ WHERE q.lead_id = cl.id
   AND q.status = 'cancelled'
   AND q.error_code = 'cleanup_hermes_e2e_fixture';
 
--- Auditoria: registra a operação no event_log
-SELECT emit_event(
-  'hermes.e2e_fixtures_cleanup',
-  'prospecting_outbound_queue',
-  'cleanup_hermes_e2e_2026_09_04',
-  jsonb_build_object(
-    'campaigns_cleaned', jsonb_build_array('gb-hermes-integration-test', 'gb-hermes-integration-test-other'),
-    'reason', 'cleanup_hermes_e2e_fixture',
-    'cleaned_at', now()
-  ),
-  jsonb_build_object('severity', 'info'),
-  (SELECT organization_id FROM prospecting_outbound_queue q WHERE q.metadata->>'campaign' IN ('gb-hermes-integration-test','gb-hermes-integration-test-other') LIMIT 1)
-);
+-- Auditoria: registra a operação no event_log somente quando há fixture para
+-- atribuir ao tenant. O entity_id é UUID estável para manter a migration
+-- idempotente; emit_event exige UUID, não uma chave textual.
+DO $$
+DECLARE
+  v_organization_id uuid;
+  v_entity_id constant uuid := '20260904-1300-4000-8000-000000000001';
+BEGIN
+  SELECT q.organization_id
+    INTO v_organization_id
+    FROM prospecting_outbound_queue q
+   WHERE q.metadata->>'campaign' IN ('gb-hermes-integration-test', 'gb-hermes-integration-test-other')
+   LIMIT 1;
+
+  IF v_organization_id IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+         FROM event_log e
+        WHERE e.organization_id = v_organization_id
+          AND e.event_type = 'hermes.e2e_fixtures_cleanup'
+          AND e.entity_kind = 'prospecting_outbound_queue'
+          AND e.entity_id = v_entity_id
+     ) THEN
+    PERFORM emit_event(
+      'hermes.e2e_fixtures_cleanup',
+      'prospecting_outbound_queue',
+      v_entity_id,
+      jsonb_build_object(
+        'campaigns_cleaned', jsonb_build_array('gb-hermes-integration-test', 'gb-hermes-integration-test-other'),
+        'reason', 'cleanup_hermes_e2e_fixture',
+        'cleaned_at', now()
+      ),
+      jsonb_build_object('severity', 'info'),
+      v_organization_id
+    );
+  END IF;
+END;
+$$;
