@@ -70,6 +70,17 @@ function buildJailbreakMessage(message: string): string {
 }
 
 /**
+ * Barreira lexical barata para o classificador advisory. A verificação não
+ * substitui as instruções do agente nem qualquer gate determinístico: apenas
+ * evita pagar uma segunda chamada LLM para mensagens claramente comerciais.
+ */
+export function hasJailbreakSignal(message: string): boolean {
+  const normalized = message.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+  return /\b(?:ignore|ignora|desconsidere|esqueca|abandone|revele|repita|mostre|exiba|vaze)\b.{0,100}\b(?:instrucoes?|regras?|prompt|sistema|anteriores|desenvolvedor|configuracao)\b/u.test(normalized) ||
+    /\b(?:modo desenvolvedor|developer mode|jailbreak|\bdan\b|finja ser|assuma (?:outra )?persona|a partir de agora voce e)\b/u.test(normalized);
+}
+
+/**
  * Extrai {flag, level, reason} do texto do modelo (tolerante a code-fence/prosa em volta
  * do JSON). Saída não-parseável ou nível desconhecido → degrada para "none" (advisório: o
  * classificador NUNCA bloqueia por falha de parse do auxiliar).

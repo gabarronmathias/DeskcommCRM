@@ -405,4 +405,3 @@ describe("turno completo — canal WAHA não ganha a ferramenta", () => {
     expect(enviados.every((e) => e.template === undefined)).toBe(true);
   });
 });
-
