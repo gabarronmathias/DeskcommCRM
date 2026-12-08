@@ -106,6 +106,10 @@ import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { sendInBubbles } from './split-message';
 import { hasAcceptedOutboundInTurn } from './outbound-response-budget';
+import {
+  appliesChopperiaSarahCommercialInitiative,
+  CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY,
+} from './commercial-initiative';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
 import { decidePromise } from '../guardrails/promise/engine';
 import { loadPromiseTable } from '../guardrails/promise/table';
@@ -290,11 +294,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Encontra candidatos reais para produto, carrinho, contexto e preferências. Matches literais retornam todos os produtos ativos; pedidos amplos retornam até três candidatos reais por categoria para recomendar sem nova busca redundante. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items; para alternativas mais baratas informe price_ceiling_cents.',
+    description: 'Encontra candidatos reais de acordo com produto, carrinho, contexto e preferências, sem alterar o pedido. Matches literais retornam todos os produtos ativos; pedidos amplos até três por categoria. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items. Informe price_ceiling_cents somente para limite monetário declarado ou comparação abaixo de preço mencionado; omita sem esse contexto.',
     inputSchema: z.object({
       query: z.string().min(1),
       exclude_product_ids: z.array(z.string().uuid()).optional(),
-      price_ceiling_cents: z.number().int().min(0).optional(),
+      price_ceiling_cents: z.number().int().min(1).optional(),
     }).strict(),
   },
   foodservice_quote_items: {
@@ -1055,7 +1059,7 @@ export async function runAgentTurn(
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
-  const system = [
+  let system = [
     systemWithMemory,
     CONVERSATION_STATE_POLICY,
     ...(agentConfig !== null && agentConfig.casesEnabled ? [CASES_SYSTEM_BLOCK] : []),
@@ -1087,6 +1091,13 @@ export async function runAgentTurn(
     ),
   ]);
   const tenantRows = tenantResult.rows;
+  const isChopperiaSarah = appliesChopperiaSarahCommercialInitiative({
+    tenantSlug: tenantRows[0]?.slug,
+    agentName: agentConfig?.agentName,
+  });
+  if (isChopperiaSarah) {
+    system = [system, CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY].join('\n\n');
+  }
   if (!openingContext.ok) {
     // Sem contexto não há turno: transiente (CRM fora) OU permanente (lead
     // sumiu) — ambos re-tentam pela fila e morrem em 'dead' se persistirem.
@@ -1098,8 +1109,6 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
-  const isChopperiaSarah = tenantRows[0]?.slug === 'chopperia-do-gordo' &&
-    agentConfig?.agentName.trim().toLocaleLowerCase('pt-BR') === 'sarah';
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
