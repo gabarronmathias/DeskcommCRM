@@ -322,7 +322,7 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra somente dados explicitamente informados nesta mensagem. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Informe address somente para delivery; pickup não exige nem utiliza endereço. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
   },
   foodservice_confirm_order: {

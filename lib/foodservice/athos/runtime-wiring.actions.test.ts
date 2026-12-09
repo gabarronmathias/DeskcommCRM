@@ -479,6 +479,51 @@ describe('Sarah foodservice structured actions', () => {
     expect(result).toMatchObject({ ok: true, data: { payment_method: 'pix' } });
   });
 
+  it('completes pickup checkout when the model includes an irrelevant delivery address', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      cartItems: [{
+        externalProductId: fixture.catalog.products[0]!.id,
+        productName: 'Pizza Margherita Grande',
+        quantity: 1,
+        unitPriceCents: 10790,
+        modifiers: [],
+      }, {
+        externalProductId: 'coca-2l-test',
+        productName: 'Coca-Cola 2L',
+        quantity: 1,
+        unitPriceCents: 1800,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'set_checkout',
+      fulfillment: 'pickup',
+      address: 'Rua das Flores, 10, Centro, Jacareí',
+      paymentMethod: 'pix',
+    }, 'Pix');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        state: 'awaiting_confirmation',
+        fulfillment: 'pickup',
+        delivery_address: null,
+        payment_method: 'pix',
+        checkout_ready: true,
+        subtotal_cents: 12590,
+      },
+    });
+    expect(fixture.persist).toHaveBeenCalledWith(deps, expect.objectContaining({
+      fulfillment: 'pickup',
+      deliveryAddress: null,
+      paymentMethod: 'pix',
+      state: 'awaiting_confirmation',
+    }));
+    expect(fixture.createOrder).not.toHaveBeenCalled();
+  });
+
   it('does not accept model supplied confirmation without explicit customer confirmation', async () => {
     fixture.snapshot = {
       ...emptyAthosOrderSnapshot(),

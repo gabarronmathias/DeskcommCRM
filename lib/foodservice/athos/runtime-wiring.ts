@@ -396,13 +396,18 @@ export async function runFoodserviceAction(
       }
     }
     if (action.address !== undefined) {
-      if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
-      const address = validateAndQuoteAddress(action.address, next.cartItems, operation, deps.now);
-      if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
-      next.deliveryAddress = action.address.trim();
-      next.deliveryCity = address.city;
-      next.deliveryNeighborhood = address.neighborhood;
-      next.deliveryFeeCents = address.feeCents;
+      // Address is meaningful only for delivery. LLM tool payloads may include
+      // stale/irrelevant address data while the customer selects pickup; it
+      // must not invalidate the other explicitly selected checkout fields.
+      if (next.fulfillment !== 'pickup') {
+        if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
+        const address = validateAndQuoteAddress(action.address, next.cartItems, operation, deps.now);
+        if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
+        next.deliveryAddress = action.address.trim();
+        next.deliveryCity = address.city;
+        next.deliveryNeighborhood = address.neighborhood;
+        next.deliveryFeeCents = address.feeCents;
+      }
     }
     if (action.paymentMethod !== undefined) {
       if (paymentMethodFromText(trustedInboundText) !== action.paymentMethod) {
