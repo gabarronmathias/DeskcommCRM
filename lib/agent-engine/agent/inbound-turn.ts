@@ -322,11 +322,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra somente dados explicitamente informados nesta mensagem. Informe address somente para delivery; pickup não exige nem utiliza endereço. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
   },
   foodservice_confirm_order: {
-    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
+    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Se o contexto já contém checkout_ready:true e o cliente não alterou o pedido desde então, chame confirm_order diretamente sem repetir get_cart ou set_checkout; o servidor revalida completude, tenant e confirmação explícita. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
     inputSchema: z.object({}).strict(),
   },
 } as const;
