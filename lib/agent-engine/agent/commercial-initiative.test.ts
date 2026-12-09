@@ -35,12 +35,16 @@ describe('Chopperia Sarah contextual commercial initiative', () => {
     expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).toContain('sem insistir');
     expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).toContain('recusar');
     expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).toContain('Não adicione complemento ao carrinho sem aceitação clara');
+    expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).toContain('você deve recomendá-lo espontaneamente');
+    expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).not.toContain('A iniciativa é opcional');
+    expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).not.toContain('você pode recomendá-lo espontaneamente');
     expect(CHOPPERIA_SARAH_COMMERCIAL_INITIATIVE_POLICY).not.toMatch(/Coca-Cola|Guaraná|Portuguesa|Calabresa|R\$\s?\d/);
   });
 
-  it('rejects an invented zero price ceiling while allowing an explicit positive ceiling or no ceiling', () => {
+  it('requires null instead of an invented price ceiling when no budget was stated', () => {
     const schema = AGENT_TOOL_DEFS.foodservice_recommend_products.inputSchema;
-    expect(schema.safeParse({ query: 'bebida para acompanhar' }).success).toBe(true);
+    expect(schema.safeParse({ query: 'bebida para acompanhar' }).success).toBe(false);
+    expect(schema.safeParse({ query: 'bebida para acompanhar', price_ceiling_cents: null }).success).toBe(true);
     expect(schema.safeParse({ query: 'alternativa abaixo de R$ 40', price_ceiling_cents: 4000 }).success).toBe(true);
     expect(schema.safeParse({ query: 'bebida para acompanhar', price_ceiling_cents: 0 }).success).toBe(false);
   });

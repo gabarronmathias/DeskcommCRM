@@ -294,11 +294,12 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Encontra candidatos reais de acordo com produto, carrinho, contexto e preferências, sem alterar o pedido. Matches literais retornam todos os produtos ativos; pedidos amplos até três por categoria. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items. Informe price_ceiling_cents somente para limite monetário declarado ou comparação abaixo de preço mencionado; omita sem esse contexto.',
+    description: 'Encontra candidatos reais de acordo com produto, carrinho, contexto e preferências, sem alterar o pedido. Matches literais retornam todos os produtos ativos; pedidos amplos até três por categoria. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items. price_ceiling_cents usa centavos: informe o teto explícito do consumidor ou o preço citado para comparação, convertido para centavos. Sempre use null quando não houver teto explícito; nunca use 1 ou outro valor sentinela.',
     inputSchema: z.object({
       query: z.string().min(1),
       exclude_product_ids: z.array(z.string().uuid()).optional(),
-      price_ceiling_cents: z.number().int().min(1).optional(),
+      price_ceiling_cents: z.number().int().min(1).nullable()
+        .describe('Centavos. Informe somente teto monetário explícito ou preço citado; use null sem esse contexto. Não invente nem use 1 como sentinela.'),
     }).strict(),
   },
   foodservice_quote_items: {
@@ -1976,7 +1977,7 @@ export async function runAgentTurn(
       execute: async ({ query, exclude_product_ids, price_ceiling_cents }) => executeFoodserviceAction({
         action: 'recommend_products', query,
         ...(exclude_product_ids ? { excludeProductIds: exclude_product_ids } : {}),
-        ...(price_ceiling_cents !== undefined ? { priceCeilingCents: price_ceiling_cents } : {}),
+        ...(price_ceiling_cents !== null ? { priceCeilingCents: price_ceiling_cents } : {}),
       }),
     });
     rawTools.foodservice_quote_items = tool({ ...AGENT_TOOL_DEFS.foodservice_quote_items,

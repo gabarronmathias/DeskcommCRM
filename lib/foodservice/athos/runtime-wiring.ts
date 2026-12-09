@@ -175,14 +175,17 @@ export async function runFoodserviceAction(
       availableOnly: true,
     });
     const excluded = new Set(action.action === 'recommend_products' ? action.excludeProductIds ?? [] : []);
-    const matches = ranked.filter(({ product }) => !excluded.has(product.id)
+    const strongestScore = ranked[0]?.score ?? 0;
+    const relevantMatches = action.action === 'recommend_products'
+      ? (strongestScore >= 800 ? ranked.filter(({ score }) => score === strongestScore) : [])
+      : (strongestScore >= 800 ? ranked.filter(({ score }) => score === strongestScore) : ranked);
+    const matches = relevantMatches.filter(({ product }) => !excluded.has(product.id)
       && (action.action !== 'recommend_products' || action.priceCeilingCents === undefined
         || product.price_cents < action.priceCeilingCents));
-    // Keep retrieval exhaustive without putting the entire catalog into every
-    // broad recommendation turn. Exact/lexical matches remain unpaginated;
-    // when the query is semantic, expose all active category ranges so the model
-    // can choose a category and retrieve its complete product set with
-    // search_catalog. The LLM still chooses; the server never recommends.
+    // Keep retrieval exhaustive for explicit category queries. Product-like
+    // searches keep only their strongest lexical matches; broad recommendation
+    // language uses the category candidates below instead of repeating every
+    // partial match from the chosen product's category.
     const categoryOverview = action.action === 'recommend_products'
       ? catalog.categories.map((category) => {
           const categoryProducts = catalog.products.filter((product) => product.categoryId === category.id

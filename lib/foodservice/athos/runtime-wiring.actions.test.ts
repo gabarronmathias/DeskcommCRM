@@ -306,6 +306,82 @@ describe('Sarah foodservice structured actions', () => {
     }));
   });
 
+  it('does not send category-level partial matches as recommendation results', async () => {
+    const drinkId = '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd2c';
+    fixture.catalog = {
+      ...fixture.catalog,
+      categories: [...fixture.catalog.categories, { id: 'drinks', name: 'Bebidas', slug: 'bebidas', description: null }],
+      products: [...fixture.catalog.products, {
+        id: drinkId,
+        categoryId: 'drinks',
+        name: 'Coca-Cola 600 ml',
+        slug: 'coca-cola-600-ml',
+        priceCents: 800,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+      recommendationRules: [],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'recommend_products',
+      query: 'complemento para acompanhar Pizza Portuguesa',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        products: [],
+        recommendation_rules_present: false,
+        category_overview: expect.arrayContaining([
+          expect.objectContaining({
+            name: 'Bebidas',
+            recommendation_candidates: [expect.objectContaining({
+              id: drinkId,
+              name: 'Coca-Cola 600 ml',
+              price_cents: 800,
+              available: true,
+            })],
+          }),
+        ]),
+      },
+    });
+  });
+
+  it('keeps an exact named product search from returning partial category matches', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products, {
+        id: '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd2c',
+        categoryId: 'pizza',
+        name: 'Pizza Calabresa Grande',
+        slug: 'pizza-calabresa-grande',
+        priceCents: 11490,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'search_catalog',
+      query: 'Pizza Portuguesa Grande',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        total: 1,
+        products: [{
+          id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+          name: 'Pizza Portuguesa Grande',
+          price_cents: 11490,
+        }],
+      },
+    });
+  });
+
   it('returns only catalog alternatives below the last concrete price ceiling', async () => {
     const drinkId = '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd2c';
     fixture.catalog = {
