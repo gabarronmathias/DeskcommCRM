@@ -65,6 +65,7 @@ export interface AthosCatalog {
   tenantCurrency: string;
   freeShippingThresholdCents: number | null;
   whatsappNumber: string | null;
+  menuUrl?: string | null;
   categories: ReadonlyArray<AthosCatalogCategory>;
   products: ReadonlyArray<AthosCatalogProduct>;
   recommendationRules: ReadonlyArray<AthosCatalogRecommendationRule>;
@@ -81,6 +82,7 @@ export async function fetchAthosCatalog(
     return cached.value;
   }
   const supabase = await getSupabaseServiceClient();
+  const menuUrl = await readConfiguredMenuUrl(supabase, organizationId);
   const { data, error } = await supabase.rpc('fn_food_public_catalog', {
     p_tenant_slug: tenantSlug,
   });
@@ -91,17 +93,43 @@ export async function fetchAthosCatalog(
     // products by the trusted organization id from the agent job instead.
     if (error?.message.includes('food_tenant_not_found')) {
       const catalog = await fetchAgentCatalogByOrganization(supabase, organizationId, tenantSlug);
-      catalogCache.set(cacheKey, { value: catalog, expiresAt: Date.now() + CACHE_TTL_MS });
-      return catalog;
+      const withMenuUrl = { ...catalog, menuUrl };
+      catalogCache.set(cacheKey, { value: withMenuUrl, expiresAt: Date.now() + CACHE_TTL_MS });
+      return withMenuUrl;
     }
     throw new Error(
       `athos_catalog_fetch_failed: ${error?.message ?? 'no data'}`,
     );
   }
   const raw = data as unknown as RawCatalogShape;
-  const catalog = normalizeCatalog(tenantSlug, raw);
+  const catalog = { ...normalizeCatalog(tenantSlug, raw), menuUrl };
   catalogCache.set(cacheKey, { value: catalog, expiresAt: Date.now() + CACHE_TTL_MS });
   return catalog;
+}
+
+async function readConfiguredMenuUrl(supabase: SupabaseRpcLike, organizationId: string): Promise<string | null> {
+  try {
+    const rows = await unwrapAllRows(
+      supabase.from('organizations').select('id,settings').eq('id', organizationId),
+      'food_agent_menu_link_lookup_failed',
+    );
+    const settings = objectValue(rows[0]?.settings);
+    const foodservice = objectValue(settings.foodservice);
+    const operation = objectValue(foodservice.operation);
+    const value = typeof operation.menu_url === 'string' ? operation.menu_url.trim() : '';
+    if (value === '') return null;
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.username === '' && url.password === '' ? url.toString() : null;
+  } catch {
+    // A missing optional storefront setting must not make catalog lookup fail.
+    return null;
+  }
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
 }
 
 export function clearAthosCatalogCache(): void {

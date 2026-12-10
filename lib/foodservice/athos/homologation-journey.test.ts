@@ -18,9 +18,11 @@ afterEach(() => {
 });
 
 describe('homologation journey isolation', () => {
-  it('treats only a greeting as a new journey and normalizes the authorized phone', () => {
+  it('recognizes a new greeting as the homologation boundary but preserves explicit order resumption', () => {
     expect(isNewHomologationGreeting('Oi!')).toBe(true);
-    expect(isNewHomologationGreeting('oi, tudo bem?')).toBe(false);
+    expect(isNewHomologationGreeting('oi, tudo bem?')).toBe(true);
+    expect(isNewHomologationGreeting('Boa tarde, Sarah! Quero fazer um pedido novo.')).toBe(true);
+    expect(isNewHomologationGreeting('Oi, quero continuar o pedido de ontem.')).toBe(false);
     expect(normalizeHomologationPhone('+55 (11) 93219-2207')).toBe('5511932192207');
   });
 
@@ -44,7 +46,7 @@ describe('homologation journey isolation', () => {
     };
     const pool = {
       query: vi.fn(async () => ({ rows: [{
-        phone_number: '+5511932192207', sent_at: '2026-11-30T15:00:00.000Z', body: 'Oi!', metadata: {},
+        phone_number: '+5511932192207', sent_at: '2026-11-30T15:00:00.000Z', body: 'Olá Sarah, tudo bem?', metadata: {},
       }] })),
       connect: vi.fn(async () => client),
     } as unknown as pg.Pool;

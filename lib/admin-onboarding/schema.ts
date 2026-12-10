@@ -29,6 +29,9 @@ export const operationSchema = z.object({
   }).optional(),
   average_prep_minutes: z.number().int().min(1).max(600),
   payment_methods: z.array(z.enum(["pix", "cash", "credit_card", "debit_card"])).min(1),
+  menu_url: z.string().trim().max(2048).url()
+    .refine((value) => new URL(value).protocol === "https:", "Informe um link HTTPS do cardápio.")
+    .optional(),
 }).refine((value) => value.delivery_enabled || value.pickup_enabled, {
   message: "Ative entrega, retirada ou ambas.",
 }).refine((value) => !value.delivery_enabled || !value.delivery_policy_required || value.delivery_policy !== undefined, {
