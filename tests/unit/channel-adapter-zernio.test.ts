@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// O teste positivo valida o comportamento do guard, não a disponibilidade da
+// rede/DNS externa do ambiente de execução. Simula um hostname resolvido para
+// IPv4 público; os testes anti-SSRF com IPs privados continuam exercitando o
+// bloqueio antes do fetch.
+vi.mock("node:dns/promises", () => {
+  const lookup = vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]);
+  return { lookup, default: { lookup } };
+});
+
 /**
  * Adapter do canal intermediado — o transporte.
  *
