@@ -20,6 +20,8 @@ export const CONFIRMATION_PHRASES: ReadonlyArray<string> = [
   'confirmo o pedido',
   'pode confirmar',
   'pode fechar',
+  'pode registrar o pedido',
+  'pode registrar',
   'fechar pedido',
   'confirma',
   'confirmo',
@@ -40,6 +42,11 @@ export function detectExplicitConfirmation(text: string): boolean {
     .replace(/[.!?]+$/g, '')
     .trim()
     .toLowerCase();
+  // Uma negação direta não pode virar consentimento só porque contém “confirmar”
+  // ou “pode registrar”. A confirmação ainda passa pelo gate do resumo exato.
+  if (/\bnao\s+(?:(?:quero|vou)\s+)?(?:pode\s+(?:confirmar|registrar)|confirm(?:ar|o|a)?|registr(?:ar|e))\b/u.test(normalized)) {
+    return false;
+  }
   if (CONFIRMATION_RE.test(normalized)) return true;
   return /\bconfirmar\b|\bpode fechar\b/i.test(normalized);
 }
@@ -68,9 +75,13 @@ export function assistantAskedToConfirmOrder(
   const assistantAskedQuestion = previousAssistantText.includes('?');
   const previous = normalizeConfirmationText(previousAssistantText);
   if (!assistantAskedQuestion || !/\b(?:pedido|confirm|fech)\w*\b/u.test(previous)) return false;
+  const previousTokens = new Set(productTokens(previous));
   if (!items.every((item) => {
-    const name = normalizeConfirmationText(item.productName);
-    return name.length > 0 && previous.includes(name);
+    const requiredTokens = productTokens(item.productName);
+    // A Sarah pode apresentar o nome comercial com capitalização, pontuação,
+    // hífen ou unidade escritos de forma diferente do nome interno do catálogo.
+    // Exigimos todos os tokens do item (inclusive tamanho/variante) no resumo.
+    return requiredTokens.length > 0 && requiredTokens.every((token) => previousTokens.has(token));
   })) return false;
 
   const whole = Math.floor(totalCents / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
@@ -87,6 +98,16 @@ function normalizeConfirmationText(text: string): string {
     .replace(/\s+/g, ' ')
     .replace(/[.!?]+$/g, '')
     .trim();
+}
+
+function productTokens(text: string): string[] {
+  const normalized = text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR')
+    .replace(/\b(\d+)\s*(?:l|litro|litros)\b/gu, '$1 litro')
+    .replace(/\blitros?\b/gu, 'litro');
+  return normalized.match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
 function escapeForRegex(phrase: string): string {

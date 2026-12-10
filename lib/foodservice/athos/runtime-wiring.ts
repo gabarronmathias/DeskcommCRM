@@ -83,6 +83,41 @@ function readCatalogForTurn(deps: RuntimeWiringDeps): Promise<AthosCatalog> {
   return deps.catalogCache.current;
 }
 
+function readPackageVolumeMl(product: AthosCatalog['products'][number]): number | null {
+  const searchableText = `${product.name} ${product.description ?? ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR');
+  const match = searchableText.match(/(?:^|[^\d])(\d+(?:[.,]\d+)?)\s*(litros?|ml|l)\b/);
+  if (match === null) return null;
+
+  const amount = Number(match[1]?.replace(',', '.'));
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return match[2] === 'ml' ? amount : amount * 1000;
+}
+
+function selectCategoryRecommendationCandidates(
+  products: ReadonlyArray<AthosCatalog['products'][number]>,
+): AthosCatalog['products'][number][] {
+  const byPrice = [...products].sort(
+    (left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name),
+  );
+  const candidates = byPrice.slice(0, 3);
+  const largestPackage = products
+    .map((product) => ({ product, volumeMl: readPackageVolumeMl(product) }))
+    .filter((entry): entry is { product: AthosCatalog['products'][number]; volumeMl: number } => entry.volumeMl !== null)
+    .sort((left, right) => right.volumeMl - left.volumeMl
+      || left.product.priceCents - right.product.priceCents
+      || left.product.name.localeCompare(right.product.name))[0]?.product;
+
+  if (largestPackage !== undefined && !candidates.some(({ id }) => id === largestPackage.id)) {
+    if (candidates.length === 3) candidates[2] = largestPackage;
+    else candidates.push(largestPackage);
+  }
+
+  return candidates;
+}
+
 export interface RuntimeWiringOutcome {
   handled: boolean;
   responseText: string;
@@ -199,9 +234,7 @@ export async function runFoodserviceAction(
           const cheapest = [...categoryProducts].sort(
             (left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name),
           )[0];
-          const candidateProducts = [...categoryProducts]
-            .sort((left, right) => left.priceCents - right.priceCents || left.name.localeCompare(right.name))
-            .slice(0, 3)
+          const candidateProducts = selectCategoryRecommendationCandidates(categoryProducts)
             .map((product) => ({
               id: product.id,
               name: product.name,

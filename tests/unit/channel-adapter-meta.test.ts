@@ -111,6 +111,30 @@ describe("adapter meta_cloud — envio", () => {
     expect(corpo).not.toHaveProperty("session");
   });
 
+  it("preserva as quebras de linha do resumo legível ao enviar pela Graph API", async () => {
+    configurar();
+    const spy = stubFetch({ messages: [{ id: "wamid.multiline" }] });
+    const body = [
+      "Pedido:",
+      "",
+      "• Pizza Calabresa grande — R$ 114,90",
+      "• Coca-Cola de 2 litros — R$ 18,00",
+      "",
+      "Retirada | Pix",
+      "Total: R$ 132,90",
+      "",
+      "Posso registrar o pedido com esses dados?",
+    ].join("\n");
+
+    await a().send({ sessionRef: "x", to: "5531999", kind: "text", body });
+
+    const payload = JSON.parse(spy.mock.calls[0]![1].body as string) as {
+      text: { body: string };
+    };
+    expect(payload.text.body).toBe(body);
+    expect(payload.text.body).toContain("Pedido:\n\n");
+  });
+
   it("áudio leva voice:true — sem isso vira anexo de música, não nota de voz", async () => {
     configurar();
     const spy = stubFetch({ messages: [{ id: "wamid.A" }] });

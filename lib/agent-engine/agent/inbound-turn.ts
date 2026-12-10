@@ -294,7 +294,7 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({}).strict(),
   },
   foodservice_recommend_products: {
-    description: 'Encontra candidatos reais de acordo com produto, carrinho, contexto e preferências, sem alterar o pedido. Matches literais retornam todos os produtos ativos; pedidos amplos até três por categoria. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items. price_ceiling_cents usa centavos: informe o teto explícito do consumidor ou o preço citado para comparação, convertido para centavos. Sempre use null quando não houver teto explícito; nunca use 1 ou outro valor sentinela.',
+    description: 'Encontra candidatos reais de acordo com produto, carrinho, contexto e preferências, sem alterar o pedido. Matches literais retornam todos os produtos ativos; pedidos amplos até três por categoria, incluindo o maior formato identificado no nome ou descrição quando não estiver entre os três mais baratos. Para prato grande compartilhado, use tamanho do grupo ao escolher a embalagem apropriada. Use somente IDs e preços retornados; regras são complementares e atributos do estabelecimento não podem ser inventados. Para totais use foodservice_quote_items. price_ceiling_cents usa centavos: informe o teto explícito do consumidor ou o preço citado para comparação, convertido para centavos. Sempre use null quando não houver teto explícito; nunca use 1 ou outro valor sentinela.',
     inputSchema: z.object({
       query: z.string().min(1),
       exclude_product_ids: z.array(z.string().uuid()).optional(),

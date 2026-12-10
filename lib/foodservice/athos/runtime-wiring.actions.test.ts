@@ -512,6 +512,46 @@ describe('Sarah foodservice structured actions', () => {
     });
   });
 
+  it('keeps the largest catalog package visible alongside low-price recommendation candidates', async () => {
+    const drinks = [
+      { id: '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd31', name: 'Refrigerante 600 ml', slug: 'refri-600', priceCents: 800 },
+      { id: '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd32', name: 'Refrigerante 1 litro', slug: 'refri-1l', priceCents: 900 },
+      { id: '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd33', name: 'Refrigerante 1,5 L', slug: 'refri-15l', priceCents: 1200 },
+      { id: '9d6e20a1-f611-4c9d-8d83-0b40ffb6cd34', name: 'Refrigerante 2L', slug: 'refri-2l', priceCents: 1800 },
+    ].map(({ id, name, slug, priceCents }) => ({
+      id,
+      categoryId: 'drinks',
+      name,
+      slug,
+      priceCents,
+      description: null,
+      emoji: null,
+      modifierGroups: [],
+    }));
+    fixture.catalog = {
+      ...fixture.catalog,
+      categories: [...fixture.catalog.categories, { id: 'drinks', name: 'Bebidas', slug: 'bebidas', description: null }],
+      products: [...fixture.catalog.products, ...drinks],
+      recommendationRules: [],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'recommend_products', query: 'complemento para acompanhar Pizza Portuguesa',
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const beverageCategory = (result.data.category_overview as Array<{
+      name: string;
+      recommendation_candidates: Array<{ id: string; name: string; price_cents: number }>;
+    }>).find(({ name }) => name === 'Bebidas');
+    expect(beverageCategory?.recommendation_candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: drinks[0]!.id, name: 'Refrigerante 600 ml', price_cents: 800 }),
+      expect.objectContaining({ id: drinks[3]!.id, name: 'Refrigerante 2L', price_cents: 1800 }),
+    ]));
+    expect(beverageCategory?.recommendation_candidates).toHaveLength(3);
+  });
+
   it('keeps an exact named product search from returning partial category matches', async () => {
     fixture.catalog = {
       ...fixture.catalog,
@@ -791,6 +831,89 @@ describe('Sarah foodservice structured actions', () => {
     expect(result).toMatchObject({ ok: true, data: { order_created: true, subtotal_cents: 11490 } });
     expect(fixture.createOrder).toHaveBeenCalledOnce();
     fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
+  });
+
+  it('registers the confirmed Chopperia production order once despite catalog display-name differences', async () => {
+    const pizzaId = '42fc26bf-36a2-4355-a539-5f47adba40de';
+    const drinkId = '5daea4ce-686e-4c1c-98ca-43385c750cf9';
+    fixture.catalog = {
+      ...baseCatalog,
+      categories: [
+        ...baseCatalog.categories,
+        { id: 'bebidas', name: 'Bebidas', slug: 'bebidas', description: null },
+      ],
+      products: [
+        {
+          ...baseCatalog.products[0]!,
+          id: pizzaId,
+          name: 'Pizza Calabresa (Grande)',
+          slug: 'pizza-calabresa-grande',
+          priceCents: 11490,
+        },
+        {
+          ...baseCatalog.products[0]!,
+          id: drinkId,
+          categoryId: 'bebidas',
+          name: 'COCA 2 LITROS',
+          slug: 'coca-2-litros',
+          priceCents: 1800,
+        },
+      ],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'awaiting_confirmation',
+      cartItems: [
+        { externalProductId: pizzaId, productName: 'Pizza Calabresa (Grande)', quantity: 1, unitPriceCents: 11490, modifiers: [] },
+        { externalProductId: drinkId, productName: 'COCA 2 LITROS', quantity: 1, unitPriceCents: 1800, modifiers: [] },
+      ],
+      fulfillment: 'pickup',
+      deliveryFeeCents: 0,
+      paymentMethod: 'pix',
+      confirmationToken: 'production-confirmation-token',
+    };
+    fixture.createOrder.mockResolvedValue({ orderId: 'chopperia-order-13290' });
+    fixture.resolveOrderProvider.mockResolvedValue('internal');
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    const latestSummary = [
+      'Pedido:',
+      '',
+      'Pizza Calabresa grande — R$ 114,90',
+      'Coca-Cola de 2 litros — R$ 18,00',
+      '',
+      'Retirada | Pix',
+      'Total: R$ 132,90',
+      '',
+      'Posso registrar o pedido com esses dados?',
+    ].join('\n');
+    const confirmed = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'sIM',
+      latestSummary,
+    );
+
+    expect(confirmed).toMatchObject({
+      ok: true,
+      data: {
+        state: 'completed',
+        order_created: true,
+        subtotal_cents: 13290,
+        fulfillment: 'pickup',
+        payment_method: 'pix',
+        order_id: 'chopperia-order-13290',
+      },
+    });
+    expect(fixture.createOrder).toHaveBeenCalledOnce();
+
+    const duplicateConfirmation = await handleFoodserviceOrderTurn(deps, 'pode registrar');
+    expect(duplicateConfirmation).toMatchObject({ handled: true, state: 'completed' });
+    expect(duplicateConfirmation.responseText).toContain('já foi registrado');
+    expect(fixture.createOrder).toHaveBeenCalledOnce();
   });
 
   it('recovers a ready cart reset to collecting_checkout after an edit, but only from the exact latest summary', async () => {
