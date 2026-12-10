@@ -52,6 +52,7 @@ type Operation = {
   business_days?: string[]; opens_at?: string; closes_at?: string; delivery_enabled?: boolean;
   pickup_enabled?: boolean; delivery_policy_required?: boolean; service_areas?: string[]; delivery_fee_cents?: number;
   minimum_order_cents?: number; average_prep_minutes?: number; payment_methods?: string[];
+  menu_url?: string;
   delivery_policy?: {
     timezone: "America/Sao_Paulo"; threshold_cents: number; up_to_threshold_fee_cents: number;
     weekday_before_cutoff_fee_cents: number; weekday_from_cutoff_fee_cents: number;
@@ -111,6 +112,7 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
     blocked_neighborhoods: (initial.operation.delivery_policy?.blocked_neighborhoods ?? []).join("; "),
     average_prep_minutes: String(initial.operation.average_prep_minutes ?? 45),
     payment_methods: initial.operation.payment_methods ?? ["pix", "credit_card", "debit_card"],
+    menu_url: text(initial.operation.menu_url),
   });
   const [sarah, setSarah] = useState({
     name: text(initial.sarah.name, company.sarah_name), greeting: text(initial.sarah.greeting),
@@ -143,6 +145,7 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
       if (step.key === "company") result = await saveCompanyProfile(organization.id, company);
       if (step.key === "operation") result = await saveOperationSettings(organization.id, {
         ...operation,
+        menu_url: operation.menu_url.trim() || undefined,
         service_areas: operation.service_areas.split(/[,\n]/).map((area) => area.trim()).filter(Boolean),
         delivery_fee_cents: parseCents(operation.delivery_fee), minimum_order_cents: parseCents(operation.minimum_order),
         ...(operation.delivery_policy_required ? { delivery_policy: {
@@ -301,6 +304,7 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
               <Field label="Fecha"><Input type="time" value={operation.closes_at} onChange={(e) => setOperation({ ...operation, closes_at: e.target.value })} /></Field>
               <Field label="Prazo médio (minutos)"><Input type="number" min="1" max="600" value={operation.average_prep_minutes} onChange={(e) => setOperation({ ...operation, average_prep_minutes: e.target.value })} /></Field>
             </div>
+            <Field label="Link oficial do cardápio (HTTPS, opcional)"><Input type="url" value={operation.menu_url} onChange={(e) => setOperation({ ...operation, menu_url: e.target.value })} placeholder="https://..." maxLength={2048} /></Field>
             <div className="flex flex-wrap gap-6 text-sm">
               <label className="flex items-center gap-2"><input type="checkbox" checked={operation.delivery_enabled} onChange={(e) => setOperation({ ...operation, delivery_enabled: e.target.checked })} />Entrega</label>
               <label className="flex items-center gap-2"><input type="checkbox" checked={operation.pickup_enabled} onChange={(e) => setOperation({ ...operation, pickup_enabled: e.target.checked })} />Retirada</label>

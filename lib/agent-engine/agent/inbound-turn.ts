@@ -286,7 +286,7 @@ export const AGENT_TOOL_DEFS = {
     }).passthrough(),
   },
   foodservice_search_catalog: {
-    description: 'Busca exaustivamente no catálogo ativo deste tenant por nome, parte do nome, categoria ou descrição. Retorna IDs e preços oficiais de todos os matches; use para pedidos específicos ou para detalhar a categoria escolhida.',
+    description: 'Busca exaustivamente no catálogo ativo deste tenant por nome, parte do nome, categoria ou descrição. Retorna IDs e preços oficiais de todos os matches e o menu_url oficial configurado quando houver; use para pedidos específicos, detalhar categorias ou responder a pedidos do link do cardápio.',
     inputSchema: z.object({ query: z.string().min(1) }).strict(),
   },
   foodservice_read_cart: {
@@ -310,7 +310,7 @@ export const AGENT_TOOL_DEFS = {
     }).strict(),
   },
   foodservice_add_item: {
-    description: 'Adiciona por ID e preço do catálogo quando a mensagem atual identifica o produto ou confirma explicitamente a oferta exata feita na resposta imediatamente anterior. O servidor valida tenant, seleção e consentimento, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
+    description: 'Adiciona por ID e preço do catálogo quando a mensagem atual identifica o produto ou confirma explicitamente a oferta exata feita na resposta imediatamente anterior. Depois de consultar o catálogo, chame add_item diretamente: a mutação valida seleção e duplicidade no servidor e retorna o carrinho autoritativo completo; não leia o carrinho antes nem depois só para conferir o resultado. Mudanças de quantidade exigem pedido explícito.',
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
@@ -1317,6 +1317,8 @@ export async function runAgentTurn(
   // Citações acumuladas por buscas de conhecimento DESTE turno — anexadas à
   // próxima outbound enviada (shape de lib/ai/citations/types, que a UI já lê).
   let pendingCitations: ReturnType<typeof citationsFromHits> = [];
+  let sendMessageAttempted = false;
+  let orderCreatedThisTurn = false;
   let runError: Error | null = null;
   const noteRunError = (err: Error): void => {
     runError ??= err;
@@ -1572,6 +1574,7 @@ export async function runAgentTurn(
     send_message: tool({
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
+        sendMessageAttempted = true;
         if (isChopperiaSarah && hasAcceptedOutboundInTurn(outcomes)) {
           return {
             ok: false,
@@ -1962,6 +1965,9 @@ export async function runAgentTurn(
           catalogCache,
           now: clock(),
         }, action, inboundSignal, previousAssistantMessage);
+        if (action.action === 'confirm_order' && result.ok && result.data.order_created === true) {
+          orderCreatedThisTurn = true;
+        }
         const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
           ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])
               .some((category) => (category.recommendation_candidates?.length ?? 0) > 0)
@@ -2416,6 +2422,24 @@ export async function runAgentTurn(
     },
     { registry: deps.registry, log: runLog },
   );
+
+  // Successful order persistence is an irreversible, customer-authorized action.
+  // If the model produced its customer-facing confirmation as final text instead
+  // of invoking send_message, route that exact text through the normal guarded
+  // tool path. Never synthesize copy or retry after a send attempt.
+  if (
+    orderCreatedThisTurn &&
+    !sendMessageAttempted &&
+    typeof turn.result.text === 'string' &&
+    turn.result.text.trim() !== ''
+  ) {
+    const responseTool = tools.send_message as { execute?: (input: { body: string }) => Promise<unknown> };
+    if (typeof responseTool.execute !== 'function') {
+      throw new Error('order_created_without_send_message_executor');
+    }
+    runLog.info('pedido do OMS persistido; encaminhando texto final do modelo pela cadeia normal de envio');
+    await responseTool.execute({ body: turn.result.text });
+  }
 
   const jailbreakResult = await jailbreakResultPromise;
   if (jailbreakResult.error !== null) {

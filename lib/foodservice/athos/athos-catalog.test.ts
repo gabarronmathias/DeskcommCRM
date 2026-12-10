@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 
-const source = vi.hoisted(() => ({ productCount: 1203, storefrontEnabled: false }));
+const source = vi.hoisted(() => ({ productCount: 1203, storefrontEnabled: false, menuUrl: 'https://chopperia-do-gordo.goomer.app/menu' }));
 
 vi.mock('../../supabase/admin', () => ({
   createAdminClient: () => ({
@@ -49,6 +49,7 @@ describe('catálogo operacional completo da Sarah', () => {
       name: 'Pizza Sabor 1202',
     });
     expect(catalog.products.every((product) => product.categoryId === 'category-pizza')).toBe(true);
+    expect(catalog.menuUrl).toBe(source.menuUrl);
     expect(catalog.recommendationRules).toMatchObject([{
       id: 'rule-1', kind: 'cross_sell', recommendedProductId: 'product-0', priority: 10,
     }]);
@@ -63,6 +64,7 @@ describe('catálogo operacional completo da Sarah', () => {
       priceCents: 11202,
       name: 'Pizza Sabor 1202',
     });
+    expect(catalog.menuUrl).toBe(source.menuUrl);
     expect(catalog.recommendationRules).toMatchObject([{
       id: 'rule-1', kind: 'cross_sell', recommendedProductId: 'product-0', benefit: 'Complemento cadastrado',
     }]);
@@ -70,7 +72,10 @@ describe('catálogo operacional completo da Sarah', () => {
 });
 
 function rowsFor(table: string): Array<Record<string, unknown>> {
-  if (table === 'organizations') return [{ id: organizationId, slug: 'chopperia-do-gordo', display_name: 'Chopperia do Gordo' }];
+  if (table === 'organizations') return [{
+    id: organizationId, slug: 'chopperia-do-gordo', display_name: 'Chopperia do Gordo',
+    settings: { foodservice: { operation: { menu_url: source.menuUrl } } },
+  }];
   if (table === 'food_categories') return [{
     id: 'category-pizza', name: 'Pizzas', slug: 'pizzas', description: null,
     organization_id: organizationId, sort_order: 0, is_active: true,

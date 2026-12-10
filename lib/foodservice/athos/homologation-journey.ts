@@ -16,7 +16,16 @@ export function normalizeHomologationPhone(value: string | null | undefined): st
 }
 
 export function isNewHomologationGreeting(text: string | null | undefined): boolean {
-  return /^\s*oi\s*[.!?]*\s*$/iu.test(text ?? '');
+  const normalized = (text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/\b(?:retomar|retome|continuar|continue|prosseguir|mesmo pedido|pedido de ontem|carrinho de ontem)\b/u.test(normalized)) {
+    return false;
+  }
+  return /^(?:oi+|ola+|bom dia|boa tarde|boa noite)\b(?:[\s,.!?:;]|$)/u.test(normalized);
 }
 
 export async function prepareHomologationJourney(

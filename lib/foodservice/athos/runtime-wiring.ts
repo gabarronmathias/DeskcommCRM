@@ -36,7 +36,11 @@ import {
   createConfirmationToken,
 } from './confirmation';
 import { customerAcceptsOfferedProduct, customerMessageIdentifiesProduct, detectAndResolveCartSelection } from './cart-selection';
-import { detectExplicitConfirmation } from './confirmation-detector';
+import {
+  assistantAskedToConfirmOrder,
+  detectContextualOrderConfirmation,
+  detectExplicitConfirmation,
+} from './confirmation-detector';
 import {
   computeIdempotencyKeyFromConversation,
   createInternalCrmOrder,
@@ -116,7 +120,7 @@ export async function runFoodserviceAction(
   trustedInboundText = '',
   trustedPreviousAssistantText = '',
 ): Promise<FoodserviceActionResult> {
-  const snapshot = await loadAthosSnapshotFromMetadata(deps);
+  let snapshot = await loadAthosSnapshotFromMetadata(deps);
   if (action.action === 'quote_items') {
     if (action.items.length === 0 || action.items.length > 10) {
       return { ok: false, error: { code: 'quote_items_invalid' } };
@@ -267,6 +271,7 @@ export async function runFoodserviceAction(
       ok: true,
       data: {
         total: matches.length,
+        ...(catalog.menuUrl ? { menu_url: catalog.menuUrl } : {}),
         ...(action.action === 'recommend_products' ? { catalog_active_total: catalog.products.length } : {}),
         products: action.action === 'recommend_products'
           ? matches.map(({ product }) => toProductData(product.id))
@@ -435,10 +440,41 @@ export async function runFoodserviceAction(
     const saved = await persistAthosSnapshot(deps, { ...next, updatedAt: new Date().toISOString() });
     return { ok: true, data: snapshotData(saved) };
   }
-  if (!detectExplicitConfirmation(trustedInboundText)) {
+  const orderTotalCents = computeTotalCents(snapshot.cartItems)
+    + (snapshot.fulfillment === 'delivery' ? snapshot.deliveryFeeCents ?? 0 : 0);
+  const exactSummaryWasPresented = assistantAskedToConfirmOrder(
+    trustedPreviousAssistantText,
+    snapshot.cartItems,
+    orderTotalCents,
+  );
+  const contextualConfirmation = detectContextualOrderConfirmation({
+    inboundText: trustedInboundText,
+    previousAssistantText: trustedPreviousAssistantText,
+    items: snapshot.cartItems,
+    totalCents: orderTotalCents,
+  });
+  if (!detectExplicitConfirmation(trustedInboundText) && !contextualConfirmation) {
     return { ok: false, error: { code: 'explicit_confirmation_required' } };
   }
-  if (snapshot.state !== 'awaiting_confirmation' || !isCheckoutReady(snapshot)) {
+  if (!isCheckoutReady(snapshot)) {
+    return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
+  }
+  if (!exactSummaryWasPresented) {
+    return { ok: false, error: { code: 'confirmation_context_mismatch', details: snapshotData(snapshot) } };
+  }
+  if (snapshot.state === 'collecting_checkout') {
+    // Cart edits intentionally invalidate the previous confirmation token. If
+    // the customer now confirms, require the latest assistant message to have
+    // shown every current item and the exact total before promoting the fresh
+    // snapshot back to the normal, idempotent confirmation flow.
+    snapshot = await persistAthosSnapshot(deps, {
+      ...snapshot,
+      state: 'awaiting_confirmation',
+      confirmationToken: snapshot.confirmationToken || createConfirmationToken(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  if (snapshot.state !== 'awaiting_confirmation') {
     return { ok: false, error: { code: 'checkout_incomplete', details: snapshotData(snapshot) } };
   }
   const catalog = await readCatalogForTurn(deps);

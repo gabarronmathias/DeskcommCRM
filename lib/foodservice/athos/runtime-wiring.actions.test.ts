@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
     tenantCurrency: 'BRL',
     freeShippingThresholdCents: null,
     whatsappNumber: null,
+    menuUrl: 'https://chopperia-do-gordo.goomer.app/menu',
     categories: [{ id: 'pizza', name: 'Pizzas', slug: 'pizzas', description: null }],
     products: [{
       id: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
@@ -79,7 +80,10 @@ describe('Sarah foodservice structured actions', () => {
 
   it('returns matching catalog data and records catalog price on cart mutation', async () => {
     const search = await runFoodserviceAction(deps, { action: 'search_catalog', query: 'Portuguesa' });
-    expect(search).toMatchObject({ ok: true, data: { total: 1 } });
+    expect(search).toMatchObject({ ok: true, data: {
+      total: 1,
+      menu_url: 'https://chopperia-do-gordo.goomer.app/menu',
+    } });
     const recommendation = await runFoodserviceAction(deps, {
       action: 'recommend_products',
       query: 'Portuguesa',
@@ -726,7 +730,12 @@ describe('Sarah foodservice structured actions', () => {
       return snapshot;
     });
 
-    const result = await runFoodserviceAction(deps, { action: 'confirm_order' }, 'confirmo o pedido');
+    const result = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'confirmo o pedido',
+      'Pizza Portuguesa Grande, retirada, Pix, total R$ 114,90. Posso confirmar o pedido?',
+    );
 
     expect(result).toMatchObject({
       ok: true,
@@ -738,6 +747,113 @@ describe('Sarah foodservice structured actions', () => {
         payment_status: 'not_collected',
       },
     });
+    fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
+  });
+
+  it('accepts "pode" only after the exact current order and total were presented for confirmation', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'awaiting_confirmation',
+      cartItems: [{
+        externalProductId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c',
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+      fulfillment: 'pickup',
+      paymentMethod: 'pix',
+      confirmationToken: 'contextual-confirmation-token',
+    };
+    fixture.createOrder.mockResolvedValue({ orderId: 'order-contextual-test' });
+    fixture.resolveOrderProvider.mockResolvedValue('internal');
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    const staleSummary = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'Confirmo',
+      'Filé à Parmegiana Família + Coca-Cola 2L; retirada; Pix; total R$ 125,90. Posso confirmar o pedido?',
+    );
+    expect(staleSummary).toMatchObject({ ok: false, error: { code: 'confirmation_context_mismatch' } });
+    expect(fixture.createOrder).not.toHaveBeenCalled();
+
+    const result = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'pode.',
+      'Pizza Portuguesa Grande, retirada, Pix, total R$ 114,90. Posso confirmar o pedido?',
+    );
+
+    expect(result).toMatchObject({ ok: true, data: { order_created: true, subtotal_cents: 11490 } });
+    expect(fixture.createOrder).toHaveBeenCalledOnce();
+    fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
+  });
+
+  it('recovers a ready cart reset to collecting_checkout after an edit, but only from the exact latest summary', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [...fixture.catalog.products, {
+        id: 'b6e5d570-c373-4ea0-b881-d243c50c7f18',
+        categoryId: 'bebidas',
+        name: 'Coca-Cola 2L',
+        slug: 'coca-cola-2l',
+        priceCents: 1800,
+        description: null,
+        emoji: null,
+        modifierGroups: [],
+      }],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      cartItems: [{
+        externalProductId: 'file-parmegiana-family',
+        productName: 'Filé à Parmegiana Família',
+        quantity: 1,
+        unitPriceCents: 22390,
+        modifiers: [],
+      }, {
+        externalProductId: 'b6e5d570-c373-4ea0-b881-d243c50c7f18',
+        productName: 'Coca-Cola 2L',
+        quantity: 1,
+        unitPriceCents: 1800,
+        modifiers: [],
+      }],
+      fulfillment: 'pickup',
+      deliveryFeeCents: 0,
+      paymentMethod: 'pix',
+      confirmationToken: '',
+    };
+    fixture.createOrder.mockResolvedValue({ orderId: 'order-recovered-confirmation' });
+    fixture.resolveOrderProvider.mockResolvedValue('internal');
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    const staleSummary = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'Confirmo',
+      'Filé à Parmegiana Família + Coca-Cola 2L; retirada; Pix; total R$ 125,90. Posso confirmar o pedido?',
+    );
+    expect(staleSummary).toMatchObject({ ok: false, error: { code: 'confirmation_context_mismatch' } });
+    expect(fixture.createOrder).not.toHaveBeenCalled();
+
+    const result = await runFoodserviceAction(
+      deps,
+      { action: 'confirm_order' },
+      'Confirmo',
+      'Filé à Parmegiana Família + Coca-Cola 2L; retirada; Pix; total R$ 241,90. Posso confirmar o pedido?',
+    );
+
+    expect(result).toMatchObject({ ok: true, data: { order_created: true, subtotal_cents: 24190 } });
+    expect(fixture.persist).toHaveBeenCalledWith(deps, expect.objectContaining({ state: 'awaiting_confirmation' }));
+    expect(fixture.createOrder).toHaveBeenCalledOnce();
     fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
   });
 
