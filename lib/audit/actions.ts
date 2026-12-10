@@ -125,6 +125,7 @@ export type AuditAction =
   | "platform_admin.onboarding_sarah_agent_published"
   | "platform_admin.onboarding_operator_saved"
   | "platform_admin.onboarding_invite_link_requested"
+  | "platform_admin.onboarding_operational_homologation_recorded"
   | "platform_admin.onboarding_catalog_product_updated"
   | "platform_admin.onboarding_catalog_category_created"
   | "platform_admin.onboarding_catalog_product_created"

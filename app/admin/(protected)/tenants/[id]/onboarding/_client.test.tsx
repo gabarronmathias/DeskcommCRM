@@ -10,6 +10,7 @@ import {
   saveOperatorSettings,
   sendOperatorInvite,
   getPendingOperatorInviteLink,
+  recordOperationalHomologationEvidence,
 } from "@/app/actions/admin/onboarding";
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
@@ -30,6 +31,7 @@ vi.mock("@/app/actions/admin/onboarding", () => ({
   saveOperatorSettings: vi.fn().mockResolvedValue({ ok: true }),
   sendOperatorInvite: vi.fn().mockResolvedValue({ status: "sent", email: "agent@example.com" }),
   getPendingOperatorInviteLink: vi.fn().mockResolvedValue({ status: "ready", url: "https://crm.example.com/team/accept-invite/test-token" }),
+  recordOperationalHomologationEvidence: vi.fn().mockResolvedValue({ ok: true, unchanged: false }),
   updateCatalogProduct: vi.fn(),
 }));
 
@@ -43,6 +45,7 @@ const props = {
     },
     operator: {}, completedSteps: [], currentStep: "sarah", status: null, inviteStatus: "none" as const,
     sarahAgent: { status: "not_provisioned" as const, agentId: null, versionId: null, versionNumber: null },
+    operationalEvidence: { oms: null, handoff: null },
   },
   catalog: { categories: [], products: [] },
   checklist: [], canActivate: false, activeProducts: 0,
@@ -159,5 +162,26 @@ describe("navegação e publicação da memória da Sarah", () => {
     }} />);
     fireEvent.click(screen.getByRole("button", { name: "Publicar Sarah" }));
     await waitFor(() => expect(publishSarahAgent).toHaveBeenCalledWith("org-1"));
+  });
+
+  it("registra um manifesto de homologação pela ação administrativa explícita", async () => {
+    render(<OnboardingWizard {...props} initial={{ ...props.initial, currentStep: "checklist" }} />);
+    const manifest = {
+      organization_id: "20e9decd-4c08-4363-a080-e088e1357ffd",
+      test_type: "oms",
+      result: "pass",
+      environment: "isolated_harness",
+      outbound_blocked: true,
+      run_id: "isolated-run-20261209-01",
+      source_commit: "a".repeat(40),
+      artifact_sha256: "b".repeat(64),
+      tests_passed: 8,
+      tested_at: "2026-12-09T20:00:00.000Z",
+    };
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Manifesto JSON do harness oms" }), { target: { value: JSON.stringify(manifest) } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar homologação OMS" }));
+
+    await waitFor(() => expect(recordOperationalHomologationEvidence).toHaveBeenCalledWith("org-1", manifest));
   });
 });

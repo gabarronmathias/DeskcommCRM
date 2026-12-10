@@ -310,7 +310,7 @@ export const AGENT_TOOL_DEFS = {
     }).strict(),
   },
   foodservice_add_item: {
-    description: 'Adiciona por ID e preço do catálogo somente quando a mensagem atual identifica o produto e demonstra intenção de pedir. O servidor valida tenant, seleção, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
+    description: 'Adiciona por ID e preço do catálogo quando a mensagem atual identifica o produto ou confirma explicitamente a oferta exata feita na resposta imediatamente anterior. O servidor valida tenant, seleção e consentimento, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
@@ -322,11 +322,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra somente dados explicitamente informados nesta mensagem. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
   },
   foodservice_confirm_order: {
-    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
+    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Se o contexto já contém checkout_ready:true e o cliente não alterou o pedido desde então, chame confirm_order diretamente sem repetir get_cart ou set_checkout; o servidor revalida completude, tenant e confirmação explícita. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
     inputSchema: z.object({}).strict(),
   },
 } as const;
@@ -1110,6 +1110,19 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  let previousAssistantMessage = '';
+  const contextMessages = openingContext.context.messages;
+  for (let index = contextMessages.length - 1; index >= 0; index -= 1) {
+    if (contextMessages[index]?.direction !== 'inbound') continue;
+    for (let previousIndex = index - 1; previousIndex >= 0; previousIndex -= 1) {
+      const previousMessage = contextMessages[previousIndex];
+      if (previousMessage?.direction === 'outbound') {
+        previousAssistantMessage = previousMessage.body;
+        break;
+      }
+    }
+    break;
+  }
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
@@ -1948,7 +1961,7 @@ export async function runAgentTurn(
           tenantSlug: tenantRows[0]?.slug ?? '',
           catalogCache,
           now: clock(),
-        }, action, inboundSignal);
+        }, action, inboundSignal, previousAssistantMessage);
         const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
           ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])
               .some((category) => (category.recommendation_candidates?.length ?? 0) > 0)

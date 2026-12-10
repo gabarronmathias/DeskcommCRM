@@ -30,6 +30,17 @@ export function searchFoodCatalogProducts(args: {
   const queryTokens = canonicalTokens(term);
   if (queryTokens.length === 0) return [];
 
+  const isBeverageQuery = queryTokens.some((token) => BEVERAGE_QUERY_TERMS.has(token));
+  const productConstraintTokens = queryTokens.filter((token) =>
+    !CATALOG_QUERY_STOP_WORDS.has(token) && !BEVERAGE_QUERY_TERMS.has(token),
+  );
+  const volumeConstraintTokens = productConstraintTokens.filter((token) =>
+    /^\d+(?:\.\d+)?$/u.test(token) || token === 'litro' || token === 'ml',
+  );
+  const hasSpecificBeverageVolume = isBeverageQuery
+    && volumeConstraintTokens.some((token) => /^\d/u.test(token))
+    && volumeConstraintTokens.some((token) => token === 'litro' || token === 'ml');
+
   const matchingCategories = new Set(args.categories
     .filter((category) => textMatches(args.term, `${category.name} ${category.description ?? ''}`))
     .map((category) => category.id));
@@ -45,6 +56,14 @@ export function searchFoodCatalogProducts(args: {
       const nameContains = name.includes(term);
       const nameTokens = canonicalTokens(name);
       const descriptionTokens = canonicalTokens(description);
+      const category = args.categories.find((candidate) => candidate.id === product.category_id);
+      const categoryTokens = category ? canonicalTokens(normalizeCatalogSearch(category.name)) : [];
+      const semanticBeverageCategory = isBeverageQuery
+        && categoryTokens.some((token) => BEVERAGE_QUERY_TERMS.has(token));
+      const beverageConstraintsMatch = productConstraintTokens.length === 0
+        || tokensMatch(productConstraintTokens, [...nameTokens, ...descriptionTokens]);
+      const volumeConstraintMatches = !hasSpecificBeverageVolume
+        || tokensMatch(volumeConstraintTokens, [...nameTokens, ...descriptionTokens]);
       // Customer queries are sentences, not catalog keys. Require every token
       // only for an exact-ish short phrase; with natural language, score the
       // meaningful terms that actually describe the requested product.
@@ -54,8 +73,10 @@ export function searchFoodCatalogProducts(args: {
           : meaningfulQueryTokens.some((token) => tokenMatches(token, nameTokens)));
       const descriptionMatch = meaningfulQueryTokens.some((token) => tokenMatches(token, descriptionTokens));
       const categoryMatch = product.category_id !== null && matchingCategories.has(product.category_id);
-      const score = exactName ? 1000
+      const score = !volumeConstraintMatches ? 0
+        : exactName ? 1000
         : nameContains ? 800
+          : semanticBeverageCategory && beverageConstraintsMatch ? 650
           : tokensInName ? 600
             : descriptionMatch ? 400
               : categoryMatch ? 300
@@ -72,7 +93,14 @@ export function searchFoodCatalogProducts(args: {
 const CATALOG_QUERY_STOP_WORDS = new Set([
   'a', 'as', 'o', 'os', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
   'em', 'no', 'na', 'nos', 'nas', 'por', 'para', 'com', 'sem', 'e', 'ou', 'que',
-  'qual', 'quais', 'tem', 'voces', 'somos',
+  'qual', 'quais', 'tem', 'voces', 'somos', 'opcao', 'opcoes', 'sabor', 'sabores',
+]);
+
+// "Refrigerante" é uma forma comum de pedir itens da categoria "Bebidas".
+// Resolvemos a categoria semanticamente e mantemos tamanho/volume como
+// restrições do produto, sem associar uma marca ou item específico.
+const BEVERAGE_QUERY_TERMS = new Set([
+  'bebida', 'bebidas', 'refrigerante', 'refrigerantes', 'refri', 'refris',
 ]);
 
 export function normalizeCatalogSearch(value: string): string {
@@ -105,7 +133,12 @@ function tokenMatches(queryToken: string, targetTokens: ReadonlyArray<string>): 
 }
 
 function canonicalTokens(value: string): string[] {
-  return value.split(/\s+/u).filter(Boolean).map((token) =>
-    token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token,
-  );
+  return value.split(/\s+/u).filter(Boolean).flatMap((token) => {
+    const compactVolume = /^(\d+(?:[.,]\d+)?)(ml|l)$/u.exec(token);
+    if (compactVolume) return [compactVolume[1]!.replace(',', '.'), compactVolume[2] === 'l' ? 'litro' : 'ml'];
+    if (/^\d+(?:[.,]\d+)?$/u.test(token)) return [token.replace(',', '.')];
+    if (token === 'l') return ['litro'];
+    if (token === 'ml') return ['ml'];
+    return [token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token];
+  });
 }

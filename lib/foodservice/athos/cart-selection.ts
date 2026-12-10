@@ -162,3 +162,53 @@ export function customerMessageIdentifiesProduct(text: string, productName: stri
   const messageTokens = new Set(normalizeProductQuery(text).split(/[^\p{L}\p{N}]+/u));
   return identityTokens.some((token) => messageTokens.has(token));
 }
+
+/**
+ * Confirma uma oferta concreta do turno imediatamente anterior. A intenção
+ * positiva precisa ser explícita, e a mensagem anterior precisa mencionar o
+ * mesmo item e propor sua inclusão. Uma recusa ou preferência por alternativa
+ * nunca autoriza a mutação do carrinho.
+ */
+export function customerAcceptsOfferedProduct(
+  currentMessage: string,
+  previousAssistantMessage: string,
+  productName: string,
+): boolean {
+  const productIdentity = offeredProductIdentityTokens(productName);
+  const offeredIdentity = new Set(offeredProductIdentityTokens(previousAssistantMessage));
+  if (productIdentity.length === 0 || !productIdentity.every((token) => offeredIdentity.has(token))) return false;
+
+  const current = normalizeProductQuery(currentMessage).trim();
+  if (/^(?:nao|prefiro|melhor|deixa|troca|em vez|nao quero)\b/u.test(current)) return false;
+  const explicitAcceptance = /^(?:sim|isso|claro|pode(?: ser)?|perfeito|ok(?:ay)?|confirmo|confirmar|quero(?: sim)?|fechado|manda ver|inclui|inclua|adiciona|coloca)(?:\b|$)/u;
+  if (!explicitAcceptance.test(current)) return false;
+
+  const previous = normalizeProductQuery(previousAssistantMessage);
+  return /\bquer(?: que eu)? (?:inclua|adicione|coloque|acrescente|incluir|adicionar|colocar)\b/u.test(previous)
+    || /\bposso (?:incluir|adicionar|colocar|acrescentar|tentar)\b/u.test(previous)
+    || /\b(?:inclua|adicione|coloque|acrescente) (?:no pedido|no carrinho|junto)\b/u.test(previous)
+    || /\b(?:confirma|confirmo|confirmar)\b.{0,100}\b(?:quer|deseja|posso|incluir|adicionar|colocar|tentar)\b/u.test(previous)
+    || /\bquer (?:incluir|adicionar|colocar|acrescentar)\b/u.test(previous);
+}
+
+const OFFER_IDENTITY_FILLER_WORDS = new Set([
+  'a', 'as', 'o', 'os', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
+  'em', 'no', 'na', 'nos', 'nas', 'por', 'para', 'pra', 'com', 'sem', 'e', 'ou',
+  'pizza', 'pizzas', 'bebida', 'bebidas', 'refrigerante', 'refrigerantes', 'refri', 'refris',
+  'suco', 'sucos', 'agua', 'aguas', 'produto', 'produtos', 'item', 'itens', 'combo', 'combos',
+  'porcao', 'porcoes',
+]);
+
+function offeredProductIdentityTokens(value: string): string[] {
+  return normalizeProductQuery(value)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .flatMap((token) => {
+      const compactVolume = /^(\d+(?:[.,]\d+)?)(ml|l)$/u.exec(token);
+      if (compactVolume) return [compactVolume[1]!.replace(',', '.'), compactVolume[2] === 'l' ? 'litro' : 'ml'];
+      if (/^\d+(?:[.,]\d+)?$/u.test(token)) return [token.replace(',', '.')];
+      if (token === 'l') return ['litro'];
+      return [token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token];
+    })
+    .filter((token) => !OFFER_IDENTITY_FILLER_WORDS.has(token));
+}

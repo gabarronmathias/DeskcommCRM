@@ -175,6 +175,25 @@ describe("cobertura exaustiva do catálogo ativo Foodservice", () => {
     expect(match.map((row) => row.product.id)).toContain(ids.portuguesa);
   });
 
+  it("resolve refrigerante como categoria de bebidas e preserva o filtro de volume", () => {
+    const beverageProducts = [
+      { ...products[0]!, id: "coca-2l", category_id: "beverages", name: "COCA 2 LITROS", price_cents: 1800 },
+      { ...products[0]!, id: "guarana-2l", category_id: "beverages", name: "GUARANA 2 LITROS", price_cents: 1800 },
+      { ...products[0]!, id: "coca-600ml", category_id: "beverages", name: "COCA 600 ML", price_cents: 800 },
+      { ...products[0]!, id: "growler-1l", category_id: "beverages", name: "GROWLER DE CHOPP 1 LITRO", price_cents: 5190 },
+    ];
+    const beverageCategories = [{ id: "beverages", name: "Bebidas", description: null }];
+
+    for (const term of ["refrigerante de 2L", "refri 2 litros", "REFRIGERANTES 2 L", "Quero refrigerante de 2L. Quais opções vocês têm?"]) {
+      expect(searchFoodCatalogProducts({
+        products: beverageProducts,
+        categories: beverageCategories,
+        term,
+        availableOnly: true,
+      }).map(({ product }) => product.id)).toEqual(["coca-2l", "guarana-2l"]);
+    }
+  });
+
   it("a ferramenta pagina os matches completos e consulta modificadores do produto retornado", async () => {
     const toolProducts = createActiveProducts(1203, organizationId);
     const calls: Array<{ table: string; range?: [number, number]; eq: Array<[string, unknown]> }> = [];
