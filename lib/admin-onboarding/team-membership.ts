@@ -2,7 +2,12 @@ import type { createAdminClient } from "@/lib/supabase/admin";
 
 type AdminClient = ReturnType<typeof createAdminClient>;
 
-/** Verifica membership aceita pelo e-mail do operador, sempre dentro da organização. */
+/**
+ * Verifica a membership aceita do operador dentro da organização.
+ * Um Admin ativo também pode responder pelo handoff; a role configurada no
+ * convite continua sendo agent/manager, mas a membership promovida não deixa
+ * de ser operacionalmente elegível.
+ */
 export async function hasAcceptedTeamMembership(
   admin: AdminClient,
   organizationId: string,
@@ -15,7 +20,7 @@ export async function hasAcceptedTeamMembership(
   const { data: memberships, error } = await admin.from("user_organizations")
     .select("user_id")
     .eq("organization_id", organizationId)
-    .eq("role", role)
+    .in("role", [role, "admin"])
     .not("accepted_at", "is", null)
     .is("revoked_at", null);
   if (error) return "error";

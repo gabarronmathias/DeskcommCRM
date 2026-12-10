@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingWizard } from "./_client";
 import {
+  activateFoodservice,
   goToOnboardingStep,
   publishSarahMemory,
   provisionSarahAgent,
@@ -59,6 +60,7 @@ describe("navegação e publicação da memória da Sarah", () => {
     vi.mocked(publishSarahMemory).mockResolvedValue({ ok: true, versionNumber: 1, unchanged: false });
     vi.mocked(provisionSarahAgent).mockResolvedValue({ ok: true, status: "draft", versionNumber: 1 });
     vi.mocked(publishSarahAgent).mockResolvedValue({ ok: true, status: "published", versionNumber: 1 });
+    vi.mocked(activateFoodservice).mockResolvedValue({ ok: true });
   });
 
   it("Voltar só muda a etapa local e não salva nem publica as orientações", async () => {
@@ -183,5 +185,22 @@ describe("navegação e publicação da memória da Sarah", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar homologação OMS" }));
 
     await waitFor(() => expect(recordOperationalHomologationEvidence).toHaveBeenCalledWith("org-1", manifest));
+  });
+
+  it("mostra operador aprovado e aciona a ativação quando o servidor reconhece a membership Admin", async () => {
+    const checklist = [{
+      key: "operator" as const,
+      label: "Operador associado e convite aceito",
+      status: "pass" as const,
+      pass: true,
+      activationReady: true,
+    }];
+    render(<OnboardingWizard {...props} initial={{ ...props.initial, currentStep: "checklist" }} checklist={checklist} canActivate />);
+
+    expect(screen.getByText("Operador associado e convite aceito").parentElement).toHaveTextContent("PASS");
+    expect(screen.getByRole("button", { name: "ATIVAR OPERAÇÃO" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "ATIVAR OPERAÇÃO" }));
+    await waitFor(() => expect(activateFoodservice).toHaveBeenCalledWith("org-1"));
   });
 });
