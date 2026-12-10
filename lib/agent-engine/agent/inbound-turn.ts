@@ -103,6 +103,13 @@ import { READ_ONLY_TOOLS, wrapToolsWithBreaker, type ToolBreakerThresholds } fro
 import { loadChannelProvider, runBeforeSend } from '../guardrails/before-send';
 import { isStatusSendable } from '../../channels/meta/template-binding';
 import { capabilitiesOf } from '@/lib/channels/capabilities';
+import {
+  orderCardCaption,
+  orderCardFromRuntimeData,
+  orderCardTextFallback,
+  renderSarahOrderCardPng,
+  type SarahOrderCardData,
+} from '@/lib/foodservice/athos/order-card';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { sendInBubbles } from './split-message';
 import { hasAcceptedOutboundInTurn } from './outbound-response-budget';
@@ -1074,8 +1081,8 @@ export async function runAgentTurn(
       })
     : { active: false, startedAt: null, startedByMessageId: null, reset: false };
   const [tenantResult, previous, leadState, openingContext] = await Promise.all([
-    pool.query<{ slug: string | null }>(
-      'select slug from organizations where id = $1 limit 1',
+    pool.query<{ slug: string | null; display_name: string | null }>(
+      'select slug, display_name from organizations where id = $1 limit 1',
       [tenantId],
     ),
     homologation.active ? Promise.resolve(null) : latestCheckpoint(pool, tenantId, leadId),
@@ -1319,6 +1326,7 @@ export async function runAgentTurn(
   let pendingCitations: ReturnType<typeof citationsFromHits> = [];
   let sendMessageAttempted = false;
   let orderCreatedThisTurn = false;
+  let pendingSarahOrderCard: SarahOrderCardData | null = null;
   let runError: Error | null = null;
   const noteRunError = (err: Error): void => {
     runError ??= err;
@@ -1575,6 +1583,9 @@ export async function runAgentTurn(
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
         sendMessageAttempted = true;
+        const orderCard = isChopperiaSarah ? pendingSarahOrderCard : null;
+        const cardTextFallback = orderCard ? orderCardTextFallback(orderCard) : null;
+        const guardedBody = cardTextFallback ?? body;
         if (isChopperiaSarah && hasAcceptedOutboundInTurn(outcomes)) {
           return {
             ok: false,
@@ -1613,7 +1624,7 @@ export async function runAgentTurn(
             leadId,
             jobId: job.id,
             channelSessionId: input.channelSessionId,
-            body: body,
+            body: guardedBody,
             optedOutThisTurn,
             // ponytail: channel_sessions.daily_message_limit do CRM ainda não é lido
             // no runtime — null cai nos degraus de warm-up (conservadores). Injetar
@@ -1639,8 +1650,54 @@ export async function runAgentTurn(
             ...(semanticClassifier !== undefined ? { classifyPromiseSemantic: semanticClassifier } : {}),
             // `finalBody` = corpo após a cadeia (o disclosureGate F4-05 pode prependar o
             // disclosure via inject); é ELE que vai ao canal, não o `body` capturado da tool.
-            send: (finalBody: string) =>
-              sendInBubbles(finalBody, {
+            send: (finalBody: string) => {
+              if (orderCard !== null && cardTextFallback !== null) {
+                return (async (): Promise<ChannelSendResult> => {
+                  seq += 1;
+                  const storagePath = `${tenantId}/${input.conversationId}/sarah-orders/${job.id}-${orderCard.stage}.png`;
+                  let media: { storagePath: string; mime: 'image/png'; sizeBytes: number; stage: SarahOrderCardData['stage']; textFallbackBody: string };
+                  try {
+                    const png = await renderSarahOrderCardPng(orderCard);
+                    if (png.byteLength > 5 * 1024 * 1024) throw new Error('order_card_too_large');
+                    const { error } = await deps.crmCfg.supabase.storage
+                      .from('whatsapp-media')
+                      .upload(storagePath, png, { contentType: 'image/png', upsert: true });
+                    if (error) throw new Error(`order_card_storage_failed:${error.message}`);
+                    media = {
+                      storagePath,
+                      mime: 'image/png',
+                      sizeBytes: png.byteLength,
+                      stage: orderCard.stage,
+                      textFallbackBody: finalBody,
+                    };
+                  } catch (err) {
+                    runLog.warn('renderização do card do pedido falhou; usando resumo textual', {
+                      error: err instanceof Error ? err.name : 'unknown',
+                    });
+                    return channel.send({
+                      tenantId,
+                      leadId,
+                      jobId: job.id,
+                      seq,
+                      conversationId: input.conversationId,
+                      body: finalBody,
+                    });
+                  }
+
+                  // Fora do catch de render/storage: uma falha de rede ambígua nunca
+                  // dispara uma segunda mensagem que possa duplicar a primeira.
+                  return channel.send({
+                    tenantId,
+                    leadId,
+                    jobId: job.id,
+                    seq,
+                    conversationId: input.conversationId,
+                    body: finalBody === cardTextFallback ? orderCardCaption(orderCard) : finalBody,
+                    media,
+                  });
+                })();
+              }
+              return sendInBubbles(finalBody, {
                 enabled: agentConfig?.splitMessages ?? false,
                 maxChars: agentConfig?.splitMaxChars ?? 600,
                 sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
@@ -1656,7 +1713,8 @@ export async function runAgentTurn(
                     body: bubble,
                   });
                 },
-              }),
+              });
+            },
           };
           let chain = await runBeforeSend(beforeSendArgs);
           if (chain.status === 'vetoed' && chain.code === 'case_promise_without_case') {
@@ -1730,6 +1788,9 @@ export async function runAgentTurn(
           }
           const outcome = chain.outcome;
           outcomes.push(outcome);
+          if (orderCard !== null && (outcome.kind === 'sent' || outcome.kind === 'already_sent' || outcome.kind === 'queued')) {
+            pendingSarahOrderCard = null;
+          }
           if (outcome.kind === 'sent' && pendingCitations.length > 0) {
             try {
               await pool.query(
@@ -1965,8 +2026,17 @@ export async function runAgentTurn(
           catalogCache,
           now: clock(),
         }, action, inboundSignal, previousAssistantMessage);
-        if (action.action === 'confirm_order' && result.ok && result.data.order_created === true) {
-          orderCreatedThisTurn = true;
+        if (action.action === 'confirm_order') {
+          orderCreatedThisTurn = result.ok && result.data.order_created === true;
+          pendingSarahOrderCard = result.ok && result.data.order_created === true
+            ? orderCardFromRuntimeData(result.data, 'registered', tenantRows[0]?.display_name ?? 'Estabelecimento')
+            : null;
+        } else if (!orderCreatedThisTurn && (action.action === 'set_checkout' || action.action === 'get_cart')) {
+          pendingSarahOrderCard = result.ok && result.data.checkout_ready === true
+            ? orderCardFromRuntimeData(result.data, 'awaiting_confirmation', tenantRows[0]?.display_name ?? 'Estabelecimento')
+            : null;
+        } else if (!orderCreatedThisTurn && (action.action === 'add_item' || action.action === 'remove_item' || action.action === 'set_quantity')) {
+          pendingSarahOrderCard = null;
         }
         const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
           ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])

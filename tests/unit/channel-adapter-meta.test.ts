@@ -170,6 +170,59 @@ describe("adapter meta_cloud — envio", () => {
     });
   });
 
+  it("card de pedido usa imagem Meta e cai para texto após rejeição HTTP explícita da mídia", async () => {
+    configurar();
+    const spy = vi.fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: { code: 131009, message: "image media rejected" } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: "wamid.card-text-fallback" }] }),
+      });
+    vi.stubGlobal("fetch", spy);
+
+    const result = await a().send({
+      sessionRef: "x",
+      to: "5531999",
+      kind: "image",
+      body: "Confira seu pedido.",
+      textFallbackOnMediaFailure: true,
+      textFallbackBody: "Pizza Calabresa Grande — R$ 114,90\nTotal — R$ 132,90\nRetirada — Pix",
+      media: { url: "https://storage.example/signed-card.png", mime: "image/png", caption: "Confira seu pedido." },
+    });
+
+    expect(result).toEqual({ externalId: "wamid.card-text-fallback", textFallbackUsed: true });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(spy.mock.calls[0]![1].body as string)).toMatchObject({
+      type: "image",
+      image: { link: "https://storage.example/signed-card.png", caption: "Confira seu pedido." },
+    });
+    expect(JSON.parse(spy.mock.calls[1]![1].body as string)).toMatchObject({
+      type: "text",
+      text: { body: "Pizza Calabresa Grande — R$ 114,90\nTotal — R$ 132,90\nRetirada — Pix" },
+    });
+  });
+
+  it("não repete como texto quando o resultado da Meta é ambíguo (5xx)", async () => {
+    configurar();
+    const spy = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: { code: 2, message: "temporary failure" } }),
+    });
+    vi.stubGlobal("fetch", spy);
+    await expect(a().send({
+      sessionRef: "x", to: "5531999", kind: "image", body: "Resumo",
+      textFallbackOnMediaFailure: true, textFallbackBody: "Resumo textual",
+      media: { url: "https://storage.example/card.png", mime: "image/png" },
+    })).rejects.toThrow(/meta_2/);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it("erro da Meta lança com o `details`, que diz QUAL parâmetro divergiu", async () => {
     configurar();
     stubFetch(

@@ -146,7 +146,7 @@ export const metaCloudAdapter: ChannelAdapter = {
     unknownError: "meta_unknown",
   },
 
-  async send(envelope: OutboundEnvelope): Promise<{ externalId: string | null }> {
+  async send(envelope: OutboundEnvelope): Promise<{ externalId: string | null; textFallbackUsed?: boolean }> {
     // Sessão primeiro, env como fallback. O `sessionRef` do canal oficial É o
     // `phone_number_id` (ver `resolveSessionRef`), então ele é a chave da busca.
     const creds = await resolveMetaCreds(createAdminClient(), envelope.sessionRef);
@@ -179,6 +179,44 @@ export const metaCloudAdapter: ChannelAdapter = {
     };
 
     if (!res.ok || body.error) {
+      // Resposta HTTP 4xx explícita significa que a Meta recusou a mídia antes
+      // de aceitar a mensagem. Nesses casos apenas, preservamos o envio tentando
+      // o resumo textual factual já aprovado pelos guardrails; falhas de rede/5xx
+      // não tentam novamente para evitar mensagem duplicada por resultado ambíguo.
+      const canFallbackToText =
+        envelope.kind === "image" &&
+        envelope.textFallbackOnMediaFailure === true &&
+        [400, 413, 415].includes(res.status) &&
+        typeof envelope.textFallbackBody === "string" &&
+        envelope.textFallbackBody.trim() !== "";
+      if (canFallbackToText) {
+        const textRes = await fetch(
+          `https://graph.facebook.com/${creds.graphVersion}/${creds.phoneNumberId}/messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${creds.token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: envelope.to,
+              type: "text",
+              text: { body: envelope.textFallbackBody },
+            }),
+          },
+        );
+        const textBody = (await textRes.json().catch(() => ({}))) as {
+          messages?: { id?: string }[];
+          error?: { code?: number; message?: string; error_data?: { details?: string } };
+        };
+        if (!textRes.ok || textBody.error) {
+          const detail = textBody.error?.error_data?.details ?? textBody.error?.message ?? `http_${textRes.status}`;
+          throw new Error(`meta_${textBody.error?.code ?? textRes.status}: ${detail}`);
+        }
+        return { externalId: textBody.messages?.[0]?.id ?? null, textFallbackUsed: true };
+      }
       // `details` é o campo que diz QUAL parâmetro divergiu; sem ele o operador lê
       // "Parameter format does not match" e não tem pista nenhuma.
       const detalhe = body.error?.error_data?.details ?? body.error?.message ?? `http_${res.status}`;

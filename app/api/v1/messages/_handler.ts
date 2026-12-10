@@ -466,6 +466,8 @@ export async function sendMessageHandler(
       // adapter preserva o mesmo branch (e a mesma mensagem de erro de cada
       // método) do outro lado do seam.
       let externalId: string | null;
+      let textFallbackUsed = false;
+      let richCardTextFallback: string | null = null;
       if (input.type === "template") {
         // Template é caminho próprio: não passa pelo `adapter.send` (que fala em
         // texto/mídia) porque o payload da plataforma é outro — e porque o envio
@@ -524,18 +526,32 @@ export async function sendMessageHandler(
           throw new Error(`storage_sign_failed: ${signErr?.message ?? "no_url"}`);
         }
         const filename = input.media_storage_path.split("/").pop() ?? undefined;
-        ({ externalId } = await adapter.send({
+        const orderCard =
+          ctx.actor.type === "ai_agent" && typeof input.metadata?.sarah_order_card === "object"
+            ? input.metadata.sarah_order_card as Record<string, unknown>
+            : null;
+        richCardTextFallback =
+          orderCard && typeof orderCard.text_fallback_body === "string"
+            ? orderCard.text_fallback_body
+            : null;
+        const sendResult = await adapter.send({
           sessionRef: resolveSessionRef(c.channel_sessions),
           to: chatId,
           providerConversationId: c.provider_conversation_id,
           kind: input.type,
+          ...(richCardTextFallback ? {
+            textFallbackOnMediaFailure: true,
+            textFallbackBody: richCardTextFallback,
+          } : {}),
           media: {
             url: signed.signedUrl,
             mime: input.media_mime ?? "application/octet-stream",
             filename,
             caption: input.body ?? null,
           },
-        }));
+        });
+        externalId = sendResult.externalId;
+        textFallbackUsed = sendResult.textFallbackUsed === true;
       } else {
         ({ externalId } = await adapter.send({
           sessionRef: resolveSessionRef(c.channel_sessions),
@@ -561,6 +577,15 @@ export async function sendMessageHandler(
           status: "sent",
           external_id: externalId,
           ack: 0,
+          ...(textFallbackUsed && richCardTextFallback ? {
+            type: "text",
+            body: richCardTextFallback,
+            media_url: null,
+            media_mime: null,
+            media_size_bytes: null,
+            media_storage_path: null,
+            metadata: { ...(message.metadata ?? {}), sarah_order_card_delivery: "text_fallback" },
+          } : {}),
           // Colunas só do template — é o que responde custo e conformidade de
           // janela depois, sem varrer jsonb.
           ...(input.type === "template"
@@ -571,6 +596,9 @@ export async function sendMessageHandler(
         .select(MSG_COLS)
         .maybeSingle();
       if (updated) message = updated as unknown as Message;
+      if (textFallbackUsed && input.media_storage_path) {
+        await createAdminClient().storage.from("whatsapp-media").remove([input.media_storage_path]);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : adapter.codes.unknownError;
       // `storage_sign_failed` fica literal: é falha do NOSSO Storage, não do

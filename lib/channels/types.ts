@@ -71,6 +71,9 @@ export interface OutboundEnvelope {
   kind: OutboundKind;
   body?: string;
   media?: OutboundMedia;
+  /** Fallback de texto somente após rejeição explícita de uma imagem de rich card. */
+  textFallbackOnMediaFailure?: boolean;
+  textFallbackBody?: string;
   /**
    * Id que o PROVIDER dá a esta thread, quando ele endereça por thread própria
    * em vez de por telefone (`conversations.provider_conversation_id`).
@@ -111,7 +114,7 @@ export interface ChannelAdapter {
    */
   isConfigured(): boolean;
   /** externalId null = canal não configurado (noop) ou resposta sem id reconhecível. */
-  send(envelope: OutboundEnvelope): Promise<{ externalId: string | null }>;
+  send(envelope: OutboundEnvelope): Promise<{ externalId: string | null; textFallbackUsed?: boolean }>;
   /**
    * Códigos que o chamador grava em `metadata`/`error_code`. Vivem NO ADAPTER
    * porque carregam nome de provider, e o lint da Task 7 proíbe esse nome fora

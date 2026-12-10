@@ -36,6 +36,15 @@ export interface ChannelSendInput {
     /** Valor por slot, chaveado por `slotKey` — a mesma chave da tela. */
     values: Record<string, string>;
   };
+  /** Imagem privada do Storage anexada a um resumo autoritativo de pedido. */
+  media?: {
+    storagePath: string;
+    mime: "image/png";
+    sizeBytes: number;
+    stage: "awaiting_confirmation" | "registered";
+    /** Texto factual completo usado se o transporte recusar a imagem. */
+    textFallbackBody: string;
+  };
 }
 
 /**

@@ -77,6 +77,13 @@ export interface SendMessageInput {
    * colidirem no ledger e o segundo virar `already_sent` sem ter saído.
    */
   template?: { name: string; language: string; values: Record<string, string> };
+  media?: {
+    storagePath: string;
+    mime: "image/png";
+    sizeBytes: number;
+    stage: "awaiting_confirmation" | "registered";
+    textFallbackBody: string;
+  };
 }
 
 /** Fallback do ator ai_agent quando não há agente publicado (cfg.agentActorId). */
@@ -92,7 +99,10 @@ export async function sendTurnMessage(
   cfg: CrmEdgeConfig,
   input: SendMessageInput,
 ): Promise<SendOutcome> {
-  const bodyHash = createHash('sha256').update(input.body).digest('hex');
+  const bodyHash = createHash('sha256').update(JSON.stringify({
+    body: input.body,
+    media: input.media ?? null,
+  })).digest('hex');
   const ledger = await claimLedgerRow(db, input, bodyHash);
   if (ledger.shortCircuit) {
     return ledger.shortCircuit;
@@ -132,9 +142,25 @@ export async function sendTurnMessage(
               template_language: input.template.language,
               template_values: input.template.values,
             }
-          : { type: 'text' as const }),
+          : input.media
+            ? {
+                type: 'image' as const,
+                media_storage_path: input.media.storagePath,
+                media_mime: input.media.mime,
+                media_size_bytes: input.media.sizeBytes,
+              }
+            : { type: 'text' as const }),
         body: input.body,
-        metadata: { idempotency_key: idempotencyKey },
+        metadata: {
+          idempotency_key: idempotencyKey,
+          ...(input.media ? {
+            sarah_order_card: {
+              version: 1,
+              stage: input.media.stage,
+              text_fallback_body: input.media.textFallbackBody,
+            },
+          } : {}),
+        },
       },
     );
   } catch (err) {
