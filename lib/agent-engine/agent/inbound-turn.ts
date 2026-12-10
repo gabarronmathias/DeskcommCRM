@@ -310,7 +310,7 @@ export const AGENT_TOOL_DEFS = {
     }).strict(),
   },
   foodservice_add_item: {
-    description: 'Adiciona por ID e preço do catálogo somente quando a mensagem atual identifica o produto e demonstra intenção de pedir. O servidor valida tenant, seleção, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
+    description: 'Adiciona por ID e preço do catálogo quando a mensagem atual identifica o produto ou confirma explicitamente a oferta exata feita na resposta imediatamente anterior. O servidor valida tenant, seleção e consentimento, preço, modificadores e quantidade; não duplique itens. Mudanças de quantidade exigem pedido explícito.',
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99), notes: z.array(z.string().min(1).max(200)).optional(), modifier_ids: z.array(z.string().uuid()).optional() }).strict(),
   },
   foodservice_remove_item: {
@@ -1110,6 +1110,19 @@ export async function runAgentTurn(
   // Meta fiscalizada, blueprint 5.5) — dispara ANTES do modelo: o bot silencia sem gastar LLM,
   // sem enviar. A ação (CRM force_human + cache + cancela crons + inbox) é idempotente.
   const inboundSignal = latestInboundSignal(openingContext.context.messages);
+  let previousAssistantMessage = '';
+  const contextMessages = openingContext.context.messages;
+  for (let index = contextMessages.length - 1; index >= 0; index -= 1) {
+    if (contextMessages[index]?.direction !== 'inbound') continue;
+    for (let previousIndex = index - 1; previousIndex >= 0; previousIndex -= 1) {
+      const previousMessage = contextMessages[previousIndex];
+      if (previousMessage?.direction === 'outbound') {
+        previousAssistantMessage = previousMessage.body;
+        break;
+      }
+    }
+    break;
+  }
   if (
     detectHumanHandoffRequest(inboundSignal) ||
     (agentConfig !== null && matchesHandoffKeyword(inboundSignal, agentConfig.handoffKeywords))
@@ -1948,7 +1961,7 @@ export async function runAgentTurn(
           tenantSlug: tenantRows[0]?.slug ?? '',
           catalogCache,
           now: clock(),
-        }, action, inboundSignal);
+        }, action, inboundSignal, previousAssistantMessage);
         const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
           ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])
               .some((category) => (category.recommendation_candidates?.length ?? 0) > 0)

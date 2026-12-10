@@ -16,6 +16,7 @@ import { buildPendingInviteLink } from "@/lib/admin-onboarding/team-invite-link"
 import { publicarMemoriaDaOrg } from "@/lib/ai/memoria-da-org";
 import { listSelectableChannels } from "@/lib/channels/selectable";
 import { buildOnboardingChecklist, missingOnboardingRequirements } from "@/lib/admin-onboarding/checklist";
+import { isOperationalHomologationEvidenceValid, operationalHomologationEvidenceSchema } from "@/lib/admin-onboarding/operational-homologation";
 import { buildSarahMemoryContent, isSarahMemoryPublished } from "@/lib/admin-onboarding/sarah-memory";
 import { deliverySettingsFromSarahRules, synchronizeDeliveryPolicy } from "@/lib/foodservice/delivery-policy";
 import { provisionSarahDraft, publishSarahDraft } from "@/lib/admin-onboarding/sarah-agent";
@@ -264,6 +265,7 @@ export async function sendOperatorInvite(organizationId: string, resend = false)
     marca,
   });
   let emailDispatched = false;
+  let emailError: "not_configured" | "send_failed" | "rate_limited" | "dominio_nao_verificado" | undefined;
   try {
     const result = await sendEmail({
       to: email,
@@ -274,6 +276,7 @@ export async function sendOperatorInvite(organizationId: string, resend = false)
       tags: [{ name: "kind", value: "team_invite" }, { name: "org", value: organizationId }],
     });
     emailDispatched = result.ok;
+    if (!result.ok) emailError = result.error;
   } catch {
     // A reserva persistida permite reenvio explícito sem criar outro convite.
   }
@@ -285,11 +288,79 @@ export async function sendOperatorInvite(organizationId: string, resend = false)
     resourceId: inviteId,
     actingAsPlatformAdmin: true,
     bypassedRls: true,
-    metadata: { email, role, email_dispatched: emailDispatched, source: "admin_onboarding" },
+    metadata: { role, email_dispatched: emailDispatched, email_error: emailError ?? null, source: "admin_onboarding" },
   });
-  if (!emailDispatched) return { status: "error" as const, error: "O convite foi registrado, mas o e-mail não pôde ser enviado. Use Reenviar convite após verificar o serviço de e-mail." };
+  if (!emailDispatched) {
+    const message = emailError === "not_configured"
+      ? "Convite registrado, mas o Resend não está configurado. Configure RESEND_API_KEY e um RESEND_FROM_EMAIL verificado, ou use Copiar link de convite para compartilhá-lo com o operador por um canal autorizado."
+      : emailError === "dominio_nao_verificado"
+        ? "Convite registrado, mas o remetente/domínio do Resend não está verificado. Verifique-o e reenvie, ou compartilhe o link pendente pelo canal autorizado."
+        : emailError === "rate_limited"
+          ? "Convite registrado, mas o Resend limitou o envio. Aguarde e reenvie, ou compartilhe o link pendente pelo canal autorizado."
+          : "Convite registrado, mas o Resend não confirmou o envio. Verifique o serviço ou compartilhe o link pendente pelo canal autorizado.";
+    revalidatePath(`/admin/tenants/${organizationId}/onboarding`);
+    return { status: "error" as const, error: message };
+  }
   revalidatePath(`/admin/tenants/${organizationId}/onboarding`);
   return { status: "sent" as const, email };
+}
+
+/** Stores a Platform Admin attestation for an actual isolated-harness run; activation revalidates the manifest server-side. */
+export async function recordOperationalHomologationEvidence(organizationId: string, input: unknown) {
+  const { user } = await requirePlatformAdmin();
+  const validId = z.string().uuid().safeParse(organizationId);
+  const parsed = operationalHomologationEvidenceSchema.safeParse(input);
+  if (!validId.success || !parsed.success || parsed.data.organization_id !== validId.data) {
+    return { ok: false as const, error: "Manifesto inválido ou pertencente a outro tenant." };
+  }
+  if (!isOperationalHomologationEvidenceValid(parsed.data, validId.data)) {
+    return { ok: false as const, error: "A evidência precisa ser recente, aprovada, isolada e com outbound bloqueado." };
+  }
+
+  const { admin, org, state } = await orgState(validId.data);
+  const setup = record(state.foodservice_setup);
+  const evidenceByTest = record(setup.operational_homologations);
+  const previous = record(evidenceByTest[parsed.data.test_type]);
+  if (previous.run_id === parsed.data.run_id && previous.artifact_sha256 === parsed.data.artifact_sha256) {
+    return { ok: true as const, unchanged: true };
+  }
+
+  const nextState = {
+    ...state,
+    foodservice_setup: {
+      ...setup,
+      operational_homologations: { ...evidenceByTest, [parsed.data.test_type]: parsed.data },
+      updated_at: new Date().toISOString(),
+    },
+  };
+  const updatedAt = new Date(Math.max(Date.now(), Date.parse(String(org.updated_at)) + 1)).toISOString();
+  const { data: updated, error } = await admin.from("organizations")
+    .update({ onboarding_state: nextState, updated_at: updatedAt })
+    .eq("id", validId.data).eq("updated_at", org.updated_at).select("id").maybeSingle();
+  if (error || !updated) {
+    return { ok: false as const, error: "A implantação mudou em paralelo. Recarregue o checklist e registre novamente." };
+  }
+  await audit({
+    action: "platform_admin.onboarding_operational_homologation_recorded",
+    actorUserId: user.id,
+    actingAsPlatformAdmin: true,
+    bypassedRls: true,
+    organizationId: validId.data,
+    resourceType: "foodservice_homologation",
+    resourceId: parsed.data.run_id,
+    metadata: {
+      test_type: parsed.data.test_type,
+      result: parsed.data.result,
+      environment: parsed.data.environment,
+      outbound_blocked: parsed.data.outbound_blocked,
+      source_commit: parsed.data.source_commit,
+      artifact_sha256: parsed.data.artifact_sha256,
+      tests_passed: parsed.data.tests_passed,
+      tested_at: parsed.data.tested_at,
+    },
+  });
+  revalidatePath(`/admin/tenants/${validId.data}/onboarding`);
+  return { ok: true as const, unchanged: false };
 }
 
 /** Entrega o link pendente somente a Platform Admin, sem salvar o token. */
@@ -431,6 +502,7 @@ export async function activateFoodservice(organizationId: string) {
   const company = food.company ?? setup.company;
   const operation = food.operation ?? setup.operation;
   const sarah = food.sarah ?? setup.sarah;
+  const operationalHomologations = record(setup.operational_homologations);
   const operationRecord = record(operation);
   const sarahRecord = record(sarah);
   const serviceAreas = Array.isArray(operationRecord.service_areas)
@@ -463,7 +535,9 @@ export async function activateFoodservice(organizationId: string) {
     // OMS e handoff são recursos internos já presentes no app; não representam
     // uma conexão externa nem substituem a verificação real da Meta acima.
     oms: true,
+    omsTested: isOperationalHomologationEvidenceValid(operationalHomologations.oms, organizationId),
     handoff: true,
+    handoffTested: isOperationalHomologationEvidenceValid(operationalHomologations.handoff, organizationId),
   });
   const missing = missingOnboardingRequirements(checklist);
   if (missing.length) return { ok: false as const, error: `Faltam: ${missing.join(", ")}.` };

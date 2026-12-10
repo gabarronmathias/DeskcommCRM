@@ -6,6 +6,7 @@ import { companyProfileSchema, operationSchema, operatorSettingsSchema } from "@
 import { isSarahMemoryPublished } from "@/lib/admin-onboarding/sarah-memory";
 import { readSarahAgentState } from "@/lib/admin-onboarding/sarah-agent";
 import { hasAcceptedTeamMembership } from "@/lib/admin-onboarding/team-membership";
+import { isOperationalHomologationEvidenceValid } from "@/lib/admin-onboarding/operational-homologation";
 import { deliverySettingsFromSarahRules } from "@/lib/foodservice/delivery-policy";
 import { OnboardingWizard } from "./_client";
 
@@ -53,6 +54,11 @@ export default async function TenantOnboardingPage({ params }: PageProps) {
     delivery_policy_required: operation.delivery_policy_required === true || deliverySeed !== null,
   };
   const operator = obj(foodservice.operator ?? setup.operator);
+  const operationalHomologations = obj(setup.operational_homologations);
+  const omsEvidence = isOperationalHomologationEvidenceValid(operationalHomologations.oms, id)
+    ? operationalHomologations.oms : null;
+  const handoffEvidence = isOperationalHomologationEvidenceValid(operationalHomologations.handoff, id)
+    ? operationalHomologations.handoff : null;
   const operatorRole = operator.role === "manager" ? "manager" : "agent";
   const operatorMembership = await hasAcceptedTeamMembership(
     admin, id, String(operator.email ?? ""), operatorRole,
@@ -95,9 +101,9 @@ export default async function TenantOnboardingPage({ params }: PageProps) {
     operator: operatorSettingsSchema.safeParse(operator).success && operatorMembership === "accepted",
     whatsapp: metaReady,
     oms: true,
-    omsTested: false,
+    omsTested: omsEvidence !== null,
     handoff: true,
-    handoffTested: false,
+    handoffTested: handoffEvidence !== null,
   });
   const canActivate = checklist.every((item) => item.activationReady);
   const rawCompleted = setup.completed_steps;
@@ -110,7 +116,7 @@ export default async function TenantOnboardingPage({ params }: PageProps) {
 
   return <OnboardingWizard
     organization={{ id: org.id, slug: org.slug, name: org.display_name, legalName: org.legal_name ?? "" }}
-    initial={{ company, operation: operationForWizard, sarah, operator, completedSteps, currentStep, status: typeof setup.status === "string" ? setup.status : null, inviteStatus, sarahAgent }}
+    initial={{ company, operation: operationForWizard, sarah, operator, completedSteps, currentStep, status: typeof setup.status === "string" ? setup.status : null, inviteStatus, sarahAgent, operationalEvidence: { oms: omsEvidence, handoff: handoffEvidence } }}
     catalog={{ categories, products }}
     checklist={checklist}
     canActivate={canActivate}

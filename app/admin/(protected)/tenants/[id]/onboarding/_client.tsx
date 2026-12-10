@@ -26,9 +26,11 @@ import {
   saveOperatorSettings,
   sendOperatorInvite,
   getPendingOperatorInviteLink,
+  recordOperationalHomologationEvidence,
   updateCatalogProduct,
 } from "@/app/actions/admin/onboarding";
 import type { OnboardingStep } from "@/lib/admin-onboarding/schema";
+import type { OperationalHomologationEvidence } from "@/lib/admin-onboarding/operational-homologation";
 
 const STEPS: { key: OnboardingStep; title: string; short: string }[] = [
   { key: "company", title: "Empresa", short: "Empresa" },
@@ -72,7 +74,7 @@ type SarahAgent = { status: "not_provisioned" | "draft" | "published"; agentId: 
 
 interface Props {
   organization: { id: string; slug: string; name: string; legalName: string };
-  initial: { company: Company; operation: Operation; sarah: Sarah; operator: Operator; completedSteps: string[]; currentStep: string; status: string | null; inviteStatus: "none" | "pending" | "accepted"; sarahAgent: SarahAgent };
+  initial: { company: Company; operation: Operation; sarah: Sarah; operator: Operator; completedSteps: string[]; currentStep: string; status: string | null; inviteStatus: "none" | "pending" | "accepted"; sarahAgent: SarahAgent; operationalEvidence: { oms: OperationalHomologationEvidence | null; handoff: OperationalHomologationEvidence | null } };
   catalog: { categories: Category[]; products: Product[] };
   checklist: Check[];
   canActivate: boolean;
@@ -122,6 +124,8 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
     handoff_responsible: initial.operator.handoff_responsible ?? true,
   });
   const [teamSaved, setTeamSaved] = useState(initial.completedSteps.includes("team"));
+  const [omsEvidenceJson, setOmsEvidenceJson] = useState("");
+  const [handoffEvidenceJson, setHandoffEvidenceJson] = useState("");
   const [categoryName, setCategoryName] = useState("");
   const [newProduct, setNewProduct] = useState({ category_id: "", name: "", description: "", price: "" });
 
@@ -222,6 +226,25 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
       const result = await activateFoodservice(organization.id);
       if (!notifyResult(result)) return;
       toast.success("Operação ativada.");
+    });
+  }
+
+  function recordOperationalEvidence(testType: "oms" | "handoff") {
+    const raw = testType === "oms" ? omsEvidenceJson : handoffEvidenceJson;
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(raw) as unknown;
+    } catch {
+      toast.error("Cole o manifesto JSON completo gerado para este teste isolado.");
+      return;
+    }
+    startTransition(async () => {
+      const result = await recordOperationalHomologationEvidence(organization.id, evidence);
+      if (!result.ok) { toast.error(result.error ?? "Evidência recusada."); return; }
+      if (testType === "oms") setOmsEvidenceJson("");
+      else setHandoffEvidenceJson("");
+      toast.success(result.unchanged ? "Esta evidência já estava registrada." : "Evidência registrada no histórico auditável.");
+      router.refresh();
     });
   }
 
@@ -418,6 +441,28 @@ export function OnboardingWizard({ organization, initial, catalog, checklist, ca
                 <span>{item.label}</span><Badge variant={item.pass ? "success" : "warning"}>{item.pass ? "PASS" : "PENDENTE"}</Badge>
               </li>)}
             </ul>
+            <div className="space-y-4 rounded-lg border p-4">
+              <div>
+                <h3 className="font-medium">Homologações do harness isolado</h3>
+                <p className="mt-1 text-sm text-muted-foreground">Execute os testes existentes contra o tenant clonado, com outbound externo bloqueado. Registre somente manifestos PASS contendo commit, run ID e SHA-256 do artefato; o servidor valida tenant, isolamento, prazo e resultado, e audita o Platform Admin responsável.</p>
+              </div>
+              {(["oms", "handoff"] as const).map((testType) => {
+                const evidence = initial.operationalEvidence[testType];
+                const value = testType === "oms" ? omsEvidenceJson : handoffEvidenceJson;
+                const setValue = testType === "oms" ? setOmsEvidenceJson : setHandoffEvidenceJson;
+                return <div key={testType} className="space-y-3 rounded-md border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="font-medium">{testType === "oms" ? "OMS" : "Handoff"}</p>
+                    {evidence && <Badge variant="success">Homologado · {evidence.run_id}</Badge>}
+                  </div>
+                  {evidence ? <p className="text-xs text-muted-foreground">Commit {evidence.source_commit} · SHA-256 {evidence.artifact_sha256} · {new Date(evidence.tested_at).toLocaleString("pt-BR")}</p>
+                    : <>
+                      <Field label="Manifesto JSON do harness"><Textarea aria-label={`Manifesto JSON do harness ${testType}`} value={value} onChange={(event) => setValue(event.target.value)} placeholder={`{"organization_id":"${organization.id}","test_type":"${testType}","result":"pass","environment":"isolated_harness","outbound_blocked":true,"run_id":"...","source_commit":"...","artifact_sha256":"...","tests_passed":1,"tested_at":"..."}`} maxLength={3000} className="min-h-32 font-mono text-xs" /></Field>
+                      <Button variant="outline" onClick={() => recordOperationalEvidence(testType)} disabled={pending || !value.trim()}>Registrar homologação {testType === "oms" ? "OMS" : "handoff"}</Button>
+                    </>}
+                </div>;
+              })}
+            </div>
             <Button onClick={activate} disabled={pending || !canActivate}>{pending ? "Ativando..." : "ATIVAR OPERAÇÃO"}</Button>
             {!canActivate && <p className="text-xs text-muted-foreground">Atenda os itens pendentes e retorne aqui para ativar.</p>}
             {initial.status === "ACTIVE" && <p role="status" className="text-sm font-medium text-emerald-700">Empresa ativada. A implantação foi concluída.</p>}

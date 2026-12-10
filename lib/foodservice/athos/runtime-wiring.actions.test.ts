@@ -183,6 +183,165 @@ describe('Sarah foodservice structured actions', () => {
     expect(fixture.persist).not.toHaveBeenCalled();
   });
 
+  it('adds the exact catalog item when the customer explicitly accepts the immediately preceding offer', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{ ...fixture.catalog.products[0]!, name: 'COCA 2 LITROS', priceCents: 1800 }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Sim, por favor.', 'Coca-Cola 2 litros por R$18. Quer que eu inclua no pedido?');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: { cart_items: [{ externalProductId: fixture.catalog.products[0]!.id, unitPriceCents: 1800 }] },
+    });
+    expect(fixture.persist).toHaveBeenCalledOnce();
+  });
+
+  it('accepts the short affirmative used after Sarah offers the exact 600 ml product', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{ ...fixture.catalog.products[0]!, name: 'COCA-COLA 600 ML', priceCents: 800 }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Sim, pode incluir.', 'Para acompanhar, temos Coca-Cola 600 ml por R$8. Quer incluir?');
+
+    expect(result).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 800 }] } });
+    expect(fixture.persist).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a short affirmative to the newly offered item, excluding products already in the cart', async () => {
+    const pizzaId = 'd65b4514-8b59-4fc1-bbef-a040e018a915';
+    const drinkId = 'cc0ba591-a57f-4c6d-8322-32fa974d5f78';
+    const template = fixture.catalog.products[0]!;
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [
+        { ...template, id: pizzaId, name: 'Pizza Margherita (Grande)', priceCents: 10790 },
+        { ...template, id: drinkId, name: 'Coca-Cola 600 ml', priceCents: 800 },
+      ],
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      cartItems: [{
+        externalProductId: pizzaId,
+        productName: 'Pizza Margherita (Grande)',
+        quantity: 1,
+        unitPriceCents: 10790,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: pizzaId, quantity: 1,
+    }, 'Sim, pode incluir.', 'Já coloquei a Pizza Margherita Grande. Para acompanhar, temos Coca-Cola 600 ml por R$ 8,00; combina bem com pizza. Quer incluir?');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        cart_items: [
+          { externalProductId: pizzaId, productName: 'Pizza Margherita (Grande)', unitPriceCents: 10790 },
+          { externalProductId: drinkId, productName: 'Coca-Cola 600 ml', unitPriceCents: 800 },
+        ],
+      },
+    });
+    expect(fixture.persist).toHaveBeenCalledWith(deps, expect.objectContaining({
+      cartItems: expect.arrayContaining([
+        expect.objectContaining({ externalProductId: drinkId, unitPriceCents: 800 }),
+      ]),
+    }));
+  });
+
+  it('does not accept an offer for a regular drink as consent for a distinct zero variant', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{ ...fixture.catalog.products[0]!, name: 'COCA-COLA ZERO 600 ML', priceCents: 800 }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Sim, pode incluir.', 'Para acompanhar, temos Coca-Cola 600 ml por R$8. Quer incluir?');
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'product_selection_not_in_current_message' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('adds the exact offered SKU when the model submits another variant ID after affirmative consent', async () => {
+    const regularId = '5cfb70d5-ec2c-4e7e-9cb4-30b2da39fbca';
+    const zeroId = 'e01ee1f8-10b9-4a0e-9c36-6dc13c633342';
+    const productTemplate = fixture.catalog.products[0]!;
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [
+        { ...productTemplate, id: regularId, name: 'Coca-Cola 600 ml', priceCents: 800 },
+        { ...productTemplate, id: zeroId, name: 'Coca-Cola Zero 600 ml', priceCents: 800 },
+      ],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: zeroId, quantity: 1,
+    }, 'Sim, pode incluir.', 'Para acompanhar, temos Coca-Cola 600 ml por R$8. Quer incluir?');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: { cart_items: [{ externalProductId: regularId, productName: 'Coca-Cola 600 ml', unitPriceCents: 800 }] },
+    });
+    expect(fixture.persist).toHaveBeenCalledOnce();
+  });
+
+  it('does not choose between multiple offered SKUs from an ambiguous affirmative', async () => {
+    const regularId = '5cfb70d5-ec2c-4e7e-9cb4-30b2da39fbca';
+    const zeroId = 'e01ee1f8-10b9-4a0e-9c36-6dc13c633342';
+    const productTemplate = fixture.catalog.products[0]!;
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [
+        { ...productTemplate, id: regularId, name: 'Coca-Cola 600 ml', priceCents: 800 },
+        { ...productTemplate, id: zeroId, name: 'Coca-Cola Zero 600 ml', priceCents: 800 },
+      ],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: regularId, quantity: 1,
+    }, 'Sim, pode incluir.', 'Tenho Coca-Cola 600 ml e Coca-Cola Zero 600 ml. Quer que eu inclua?');
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'product_selection_not_in_current_message' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an affirmative response to another question as acceptance of a named product', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{ ...fixture.catalog.products[0]!, name: 'COCA 2 LITROS', priceCents: 1800 }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Sim.', 'Coca-Cola 2 litros custa R$18. Você prefere retirada?');
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'product_selection_not_in_current_message' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
+  it('does not add an offered product after the customer rejects it or chooses an alternative', async () => {
+    fixture.catalog = {
+      ...fixture.catalog,
+      products: [{ ...fixture.catalog.products[0]!, name: 'COCA 2 LITROS', priceCents: 1800 }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'add_item', productId: fixture.catalog.products[0]!.id, quantity: 1,
+    }, 'Não, prefiro Guaraná.', 'Coca-Cola 2 litros por R$18. Quer que eu inclua no pedido?');
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'product_selection_not_in_current_message' } });
+    expect(fixture.persist).not.toHaveBeenCalled();
+  });
+
   it('returns specific recommendations only from active tenant rules and current cart products', async () => {
     const pizzaId = fixture.catalog.products[0]!.id;
     const sodaId = '9d6e20a1-f611-4c9d-8d83-36a9889a9d72';

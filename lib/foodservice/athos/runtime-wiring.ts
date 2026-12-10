@@ -35,7 +35,7 @@ import {
   confirmAthosOrder,
   createConfirmationToken,
 } from './confirmation';
-import { customerMessageIdentifiesProduct, detectAndResolveCartSelection } from './cart-selection';
+import { customerAcceptsOfferedProduct, customerMessageIdentifiesProduct, detectAndResolveCartSelection } from './cart-selection';
 import { detectExplicitConfirmation } from './confirmation-detector';
 import {
   computeIdempotencyKeyFromConversation,
@@ -114,6 +114,7 @@ export async function runFoodserviceAction(
   deps: RuntimeWiringDeps,
   action: FoodserviceAction,
   trustedInboundText = '',
+  trustedPreviousAssistantText = '',
 ): Promise<FoodserviceActionResult> {
   const snapshot = await loadAthosSnapshotFromMetadata(deps);
   if (action.action === 'quote_items') {
@@ -304,23 +305,35 @@ export async function runFoodserviceAction(
   }
   if (action.action === 'add_item') {
     const catalog = await readCatalogForTurn(deps);
-    const product = catalog.products.find((candidate) => candidate.id === action.productId);
-    if (!product) return { ok: false, error: { code: 'product_not_found' } };
-    if (!customerMessageIdentifiesProduct(trustedInboundText, product.name)) {
-      return {
-        ok: false,
-        error: {
-          code: 'product_selection_not_in_current_message',
-          details: { product_id: product.id, product_name: product.name },
-        },
-      };
+    const requestedProduct = catalog.products.find((candidate) => candidate.id === action.productId);
+    if (!requestedProduct) return { ok: false, error: { code: 'product_not_found' } };
+    const nextBase = snapshot.state === 'completed' || snapshot.state === 'crm_recorded'
+      ? emptyAthosOrderSnapshot()
+      : snapshot;
+    let product = requestedProduct;
+    if (!customerMessageIdentifiesProduct(trustedInboundText, requestedProduct.name)) {
+      const productsAlreadyInCart = new Set(nextBase.cartItems.map((item) => item.externalProductId));
+      const acceptedOfferProducts = catalog.products.filter((candidate) =>
+        !productsAlreadyInCart.has(candidate.id) &&
+        customerAcceptsOfferedProduct(trustedInboundText, trustedPreviousAssistantText, candidate.name),
+      );
+      if (acceptedOfferProducts.length === 1) {
+        // O aceite refere-se ao SKU que o próprio agente ofereceu, mesmo que
+        // a LLM tenha enviado outro ID da mesma família no argumento da tool.
+        product = acceptedOfferProducts[0]!;
+      } else {
+        return {
+          ok: false,
+          error: {
+            code: 'product_selection_not_in_current_message',
+            details: { product_id: requestedProduct.id, product_name: requestedProduct.name },
+          },
+        };
+      }
     }
     if (!Number.isInteger(action.quantity) || action.quantity < 1 || action.quantity > 99) {
       return { ok: false, error: { code: 'invalid_quantity' } };
     }
-    const nextBase = snapshot.state === 'completed' || snapshot.state === 'crm_recorded'
-      ? emptyAthosOrderSnapshot()
-      : snapshot;
     const existingItem = nextBase.cartItems.find((item) => item.externalProductId === product.id);
     if (existingItem) {
       return {
