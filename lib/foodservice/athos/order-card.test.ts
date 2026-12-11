@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { decideSpinning, hashNormalized, normalizeCopy } from "@/lib/agent-engine/spinning/engine";
 import { SPINNING_DEFAULTS } from "@/lib/agent-engine/spinning/defaults";
-import { orderCardFingerprint, orderCardFromFoodserviceActionResult, orderCardFromOmsRecord, orderCardFromRuntimeData, orderCardTextFallback, prepareSarahOrderCardWithinLimit, renderSarahOrderCardPng, renderSarahOrderCardSvg } from "./order-card";
+import { orderCardFingerprint, orderCardFromFoodserviceActionResult, orderCardFromOmsRecord, orderCardFromRuntimeData, orderCardTextFallback, prepareSarahOrderCardWithinLimit, renderSarahOrderCardPng, renderSarahOrderCardSvg, shouldSendSarahOrderCardAutomatically } from "./order-card";
 
 const cart = [
   { productName: "Pizza Calabresa Grande", quantity: 1, unitPriceCents: 11490, modifiers: [], notes: [] },
@@ -10,6 +10,11 @@ const cart = [
 ];
 
 describe("Sarah order cards", () => {
+  it("keeps automatic card sends disabled so the normal textual reply path remains active", () => {
+    expect(shouldSendSarahOrderCardAutomatically(true)).toBe(false);
+    expect(shouldSendSarahOrderCardAutomatically(false)).toBe(false);
+  });
+
   it("guards the Sarah-authored response rather than repeating the structured order snapshot", () => {
     const card = orderCardFromRuntimeData({
       cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup",

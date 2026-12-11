@@ -108,6 +108,7 @@ import {
   orderCardFingerprint,
   prepareSarahOrderCardWithinLimit,
   renderSarahOrderCardPng,
+  shouldSendSarahOrderCardAutomatically,
   type SarahOrderCardData,
 } from '@/lib/foodservice/athos/order-card';
 import { SarahOrderCardActionBarrier } from '@/lib/foodservice/athos/order-card-action-barrier';
@@ -1586,8 +1587,9 @@ export async function runAgentTurn(
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
         sendMessageAttempted = true;
-        if (isChopperiaSarah) await pendingSarahOrderCardActions.waitForPending();
-        const orderCard = isChopperiaSarah ? pendingSarahOrderCard : null;
+        const shouldSendOrderCard = shouldSendSarahOrderCardAutomatically(isChopperiaSarah);
+        if (shouldSendOrderCard) await pendingSarahOrderCardActions.waitForPending();
+        const orderCard = shouldSendOrderCard ? pendingSarahOrderCard : null;
         // Os guardrails avaliam a fala real da Sarah. Um resumo estruturado
         // idêntico de pedidos distintos acionava spinning e suprimia o checkout.
         const guardedBody = body;

@@ -3,6 +3,13 @@ import sharp from "sharp";
 
 export type SarahOrderCardStage = "awaiting_confirmation" | "registered";
 
+/** Temporarily disabled for automatic WhatsApp sends; manual rendering and retention stay available. */
+export const SARAH_ORDER_CARDS_AUTOMATIC_SEND_ENABLED = false;
+
+export function shouldSendSarahOrderCardAutomatically(isChopperiaSarah: boolean): boolean {
+  return isChopperiaSarah && SARAH_ORDER_CARDS_AUTOMATIC_SEND_ENABLED;
+}
+
 export const SARAH_ORDER_CARD_PREPARATION_TIMEOUT_MS = 1_500;
 
 export type SarahOrderCardPreparation<T> =
