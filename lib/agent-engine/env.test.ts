@@ -26,6 +26,30 @@ describe("loadEnv — vazio é ausente (contrato BYOK do README)", () => {
     expect(env.AGENT_MAX_STEPS).toBe(8); // default, não NaN de coerce('')
     expect(env.AGENT_DISPATCH_CONSUMER).toBe("engine");
     expect(env.CRM_DRAIN_IDLE_INTERVAL_MS).toBe(2_000);
+    expect(env.SARAH_ORDER_CARD_ACCEPTED_TTL_MS).toBe(86_400_000);
+    expect(env.SARAH_ORDER_CARD_ABANDONED_TTL_MS).toBe(172_800_000);
+    expect(env.SARAH_ORDER_CARD_CANCELLED_TTL_MS).toBe(86_400_000);
+    expect(env.SARAH_ORDER_CARD_RETENTION_INTERVAL_MS).toBe(900_000);
+    expect(env.SARAH_ORDER_CARD_RETENTION_BATCH_SIZE).toBe(25);
+  });
+
+  it("permite configurar as janelas e mantém o lote limitado", () => {
+    const env = loadEnv({
+      ...REQUIRED,
+      SARAH_ORDER_CARD_ACCEPTED_TTL_MS: "3600000",
+      SARAH_ORDER_CARD_ABANDONED_TTL_MS: "7200000",
+      SARAH_ORDER_CARD_CANCELLED_TTL_MS: "1800000",
+      SARAH_ORDER_CARD_RETENTION_INTERVAL_MS: "60000",
+      SARAH_ORDER_CARD_RETENTION_BATCH_SIZE: "10",
+    });
+    expect(env).toMatchObject({
+      SARAH_ORDER_CARD_ACCEPTED_TTL_MS: 3_600_000,
+      SARAH_ORDER_CARD_ABANDONED_TTL_MS: 7_200_000,
+      SARAH_ORDER_CARD_CANCELLED_TTL_MS: 1_800_000,
+      SARAH_ORDER_CARD_RETENTION_INTERVAL_MS: 60_000,
+      SARAH_ORDER_CARD_RETENTION_BATCH_SIZE: 10,
+    });
+    expect(() => loadEnv({ ...REQUIRED, SARAH_ORDER_CARD_RETENTION_BATCH_SIZE: "101" })).toThrowError(/SARAH_ORDER_CARD_RETENTION_BATCH_SIZE/);
   });
 
   it("obrigatória VAZIA = erro claro nomeando a var (fail-fast preservado)", () => {

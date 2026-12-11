@@ -83,6 +83,8 @@ export interface SendMessageInput {
     sizeBytes: number;
     stage: "awaiting_confirmation" | "registered";
     textFallbackBody: string;
+    cartFingerprint: string;
+    orderId?: string | null;
   };
 }
 
@@ -158,6 +160,8 @@ export async function sendTurnMessage(
               version: 1,
               stage: input.media.stage,
               text_fallback_body: input.media.textFallbackBody,
+              cart_fingerprint: input.media.cartFingerprint,
+              ...(input.media.orderId ? { order_id: input.media.orderId } : {}),
             },
           } : {}),
         },

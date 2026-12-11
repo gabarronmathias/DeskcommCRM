@@ -106,10 +106,12 @@ import { capabilitiesOf } from '@/lib/channels/capabilities';
 import {
   orderCardCaption,
   orderCardFromFoodserviceActionResult,
+  orderCardFingerprint,
   orderCardTextFallback,
   renderSarahOrderCardPng,
   type SarahOrderCardData,
 } from '@/lib/foodservice/athos/order-card';
+import { SarahOrderCardActionBarrier } from '@/lib/foodservice/athos/order-card-action-barrier';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { sendInBubbles } from './split-message';
 import { hasAcceptedOutboundInTurn } from './outbound-response-budget';
@@ -1327,6 +1329,7 @@ export async function runAgentTurn(
   let sendMessageAttempted = false;
   let orderCreatedThisTurn = false;
   let pendingSarahOrderCard: SarahOrderCardData | null = null;
+  const pendingSarahOrderCardActions = new SarahOrderCardActionBarrier();
   let runError: Error | null = null;
   const noteRunError = (err: Error): void => {
     runError ??= err;
@@ -1583,6 +1586,7 @@ export async function runAgentTurn(
       ...AGENT_TOOL_DEFS.send_message,
       execute: async ({ body }) => {
         sendMessageAttempted = true;
+        if (isChopperiaSarah) await pendingSarahOrderCardActions.waitForPending();
         const orderCard = isChopperiaSarah ? pendingSarahOrderCard : null;
         const cardTextFallback = orderCard ? orderCardTextFallback(orderCard) : null;
         const guardedBody = cardTextFallback ?? body;
@@ -1655,7 +1659,7 @@ export async function runAgentTurn(
                 return (async (): Promise<ChannelSendResult> => {
                   seq += 1;
                   const storagePath = `${tenantId}/${input.conversationId}/sarah-orders/${job.id}-${orderCard.stage}.png`;
-                  let media: { storagePath: string; mime: 'image/png'; sizeBytes: number; stage: SarahOrderCardData['stage']; textFallbackBody: string };
+                  let media: { storagePath: string; mime: 'image/png'; sizeBytes: number; stage: SarahOrderCardData['stage']; textFallbackBody: string; cartFingerprint: string; orderId: string | null };
                   try {
                     const png = await renderSarahOrderCardPng(orderCard);
                     if (png.byteLength > 5 * 1024 * 1024) throw new Error('order_card_too_large');
@@ -1669,6 +1673,8 @@ export async function runAgentTurn(
                       sizeBytes: png.byteLength,
                       stage: orderCard.stage,
                       textFallbackBody: finalBody,
+                      cartFingerprint: orderCardFingerprint(orderCard),
+                      orderId: orderCard.orderId,
                     };
                   } catch (err) {
                     runLog.warn('renderização do card do pedido falhou; usando resumo textual', {
@@ -2033,6 +2039,51 @@ export async function runAgentTurn(
             result,
             tenantRows[0]?.display_name ?? 'Estabelecimento',
           );
+          // Vincula o resumo pré-confirmação ao pedido persistido usando o hash
+          // do snapshot autoritativo; isso dá à retenção o mesmo prazo do pedido,
+          // sem associar outro carrinho/conversa ou apagar o resumo textual.
+          if (orderCreatedThisTurn && pendingSarahOrderCard?.orderId) {
+            try {
+              await pool.query(
+                `update public.messages
+                    set metadata = jsonb_set(
+                      coalesce(metadata, '{}'::jsonb),
+                      '{sarah_order_card}',
+                      coalesce(metadata->'sarah_order_card', '{}'::jsonb) || jsonb_build_object('order_id', $5::text),
+                      true
+                    )
+                  where id = (
+                    select id
+                      from public.messages
+                     where organization_id = $1
+                       and conversation_id = $2
+                       and contact_id = $3
+                       and direction = 'outbound'
+                       and type = 'image'
+                       and media_storage_path like $1::text || '/' || $2::text || '/sarah-orders/%'
+                       and metadata #>> '{sarah_order_card,version}' = '1'
+                       and metadata #>> '{sarah_order_card,stage}' = 'awaiting_confirmation'
+                       and metadata #>> '{sarah_order_card,cart_fingerprint}' = $4
+                       and created_at >= now() - interval '48 hours'
+                     order by created_at desc, id desc
+                     limit 1
+                  )
+                    and organization_id = $1
+                    and conversation_id = $2`,
+                [
+                  tenantId,
+                  input.conversationId,
+                  leadId,
+                  orderCardFingerprint(pendingSarahOrderCard),
+                  pendingSarahOrderCard.orderId,
+                ],
+              );
+            } catch (linkError) {
+              runLog.warn('card anterior não vinculado ao OMS; retenção segura manterá o arquivo', {
+                error: linkError instanceof Error ? linkError.name : 'unknown',
+              });
+            }
+          }
         } else if (!orderCreatedThisTurn && (action.action === 'set_checkout' || action.action === 'get_cart')) {
           pendingSarahOrderCard = orderCardFromFoodserviceActionResult(
             action.action,
@@ -2064,11 +2115,13 @@ export async function runAgentTurn(
         return { ok: false, error: { code: 'foodservice_action_failed' } };
       }
     };
+    const executeCardStateAction = (action: FoodserviceAction): Promise<unknown> =>
+      pendingSarahOrderCardActions.track(executeFoodserviceAction(action));
     rawTools.foodservice_search_catalog = tool({ ...AGENT_TOOL_DEFS.foodservice_search_catalog,
       execute: async ({ query }) => executeFoodserviceAction({ action: 'search_catalog', query }),
     });
     rawTools.foodservice_read_cart = tool({ ...AGENT_TOOL_DEFS.foodservice_read_cart,
-      execute: async () => executeFoodserviceAction({ action: 'get_cart' }),
+      execute: async () => executeCardStateAction({ action: 'get_cart' }),
     });
     rawTools.foodservice_recommend_products = tool({ ...AGENT_TOOL_DEFS.foodservice_recommend_products,
       execute: async ({ query, exclude_product_ids, price_ceiling_cents }) => executeFoodserviceAction({
@@ -2085,25 +2138,25 @@ export async function runAgentTurn(
       }),
     });
     rawTools.foodservice_add_item = tool({ ...AGENT_TOOL_DEFS.foodservice_add_item,
-      execute: async ({ product_id, quantity, notes, modifier_ids }) => executeFoodserviceAction({
+      execute: async ({ product_id, quantity, notes, modifier_ids }) => executeCardStateAction({
         action: 'add_item', productId: product_id, quantity,
         ...(notes ? { notes } : {}), ...(modifier_ids ? { modifierIds: modifier_ids } : {}),
       }),
     });
     rawTools.foodservice_remove_item = tool({ ...AGENT_TOOL_DEFS.foodservice_remove_item,
-      execute: async ({ product_id }) => executeFoodserviceAction({ action: 'remove_item', productId: product_id }),
+      execute: async ({ product_id }) => executeCardStateAction({ action: 'remove_item', productId: product_id }),
     });
     rawTools.foodservice_set_quantity = tool({ ...AGENT_TOOL_DEFS.foodservice_set_quantity,
-      execute: async ({ product_id, quantity }) => executeFoodserviceAction({ action: 'set_quantity', productId: product_id, quantity }),
+      execute: async ({ product_id, quantity }) => executeCardStateAction({ action: 'set_quantity', productId: product_id, quantity }),
     });
     rawTools.foodservice_set_checkout = tool({ ...AGENT_TOOL_DEFS.foodservice_set_checkout,
-      execute: async ({ fulfillment, address, payment_method }) => executeFoodserviceAction({
+      execute: async ({ fulfillment, address, payment_method }) => executeCardStateAction({
         action: 'set_checkout', ...(fulfillment ? { fulfillment } : {}), ...(address ? { address } : {}),
         ...(payment_method ? { paymentMethod: payment_method } : {}),
       }),
     });
     rawTools.foodservice_confirm_order = tool({ ...AGENT_TOOL_DEFS.foodservice_confirm_order,
-      execute: async () => executeFoodserviceAction({ action: 'confirm_order' }),
+      execute: async () => executeCardStateAction({ action: 'confirm_order' }),
     });
   }
 

@@ -35,6 +35,7 @@ import { runSessionWatchdogLoop } from '@/lib/agent-engine/edge/crm/session-reco
 import { runHealthLoop } from '@/lib/agent-engine/health/circuit';
 import { runFlywheelLoop } from '@/lib/agent-engine/flywheel/live';
 import { llmEdgeConfigFromEnv } from '@/lib/agent-engine/edge/llm/run-model-call';
+import { expireSarahOrderCards } from '@/lib/foodservice/athos/order-card-retention';
 import { loadEnv, type Env } from '@/lib/agent-engine/env';
 import { createLogger, type Logger } from '@/lib/agent-engine/obs/logger';
 import {
@@ -126,6 +127,7 @@ export async function startWorker(
   env: Env,
   handlers: Map<JobKind, JobHandler>,
   log: Logger = createLogger(),
+  crmCfg?: ReturnType<typeof crmEdgeConfigFromEnv>,
 ): Promise<void> {
   const pool = createPool(env.SUPABASE_DB_URL, (err) =>
     log.error('pool: conexão caiu — recria no próximo uso', { error: errMsg(err) }),
@@ -179,6 +181,10 @@ export async function startWorker(
   }, env.QUEUE_REAPER_INTERVAL_MS);
 
   const loopsAbort = new AbortController();
+  const cardRetentionAdmin = (crmCfg ?? crmEdgeConfigFromEnv({
+    SUPABASE_URL: env.NEXT_PUBLIC_SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: env.SUPABASE_SERVICE_ROLE_KEY,
+  })).supabase;
 
   // Drain do event_log (mesmo banco pós-fusão) — transforma dispatch_requested em
   // jobs. Fase 0 (convergência, spec 2026-07-23): o drain liga SEMPRE — o
@@ -252,6 +258,20 @@ export async function startWorker(
     },
     log,
     loopsAbort.signal,
+    {
+      intervalMs: env.SARAH_ORDER_CARD_RETENTION_INTERVAL_MS,
+      run: async () => expireSarahOrderCards(
+        pool,
+        cardRetentionAdmin,
+        {
+          acceptedTtlMs: env.SARAH_ORDER_CARD_ACCEPTED_TTL_MS,
+          abandonedTtlMs: env.SARAH_ORDER_CARD_ABANDONED_TTL_MS,
+          cancelledTtlMs: env.SARAH_ORDER_CARD_CANCELLED_TTL_MS,
+          batchSize: env.SARAH_ORDER_CARD_RETENTION_BATCH_SIZE,
+        },
+        log,
+      ),
+    },
   );
 
   const cacheAlertKnobs: CacheAlertKnobs = {
@@ -363,12 +383,13 @@ export async function startWorker(
 export async function main(): Promise<void> {
   const env = loadEnv();
   const log = createLogger();
+  const crmCfg = crmEdgeConfigFromEnv({
+    SUPABASE_URL: env.NEXT_PUBLIC_SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: env.SUPABASE_SERVICE_ROLE_KEY,
+  });
   const handlers = new Map<JobKind, JobHandler>();
   const turnDeps: FollowupTurnDeps = {
-    crmCfg: crmEdgeConfigFromEnv({
-      SUPABASE_URL: env.NEXT_PUBLIC_SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY: env.SUPABASE_SERVICE_ROLE_KEY,
-    }),
+    crmCfg,
     llmCfg: llmEdgeConfigFromEnv(env),
     knobs: {
       historyLimit: env.LEAD_CONTEXT_HISTORY_LIMIT,
@@ -430,7 +451,7 @@ export async function main(): Promise<void> {
   // worker que não conhecesse o kind faria os jobs morrerem em 'dead' sem que
   // ninguém entendesse por quê.
   handlers.set('operator_turn', createOperatorTurnHandler(turnDeps));
-  await startWorker(env, handlers, log);
+  await startWorker(env, handlers, log, crmCfg);
 }
 
 // tsx roda este arquivo como entrypoint direto.

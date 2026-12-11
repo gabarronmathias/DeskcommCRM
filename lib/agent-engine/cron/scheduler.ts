@@ -286,6 +286,12 @@ export interface CronLoopConfig extends CronTickConfig {
   intervalMs: number;
 }
 
+export interface CronMaintenanceTask {
+  /** Intervalo próprio da manutenção; não altera o ritmo dos cron_jobs. */
+  intervalMs: number;
+  run: () => Promise<unknown>;
+}
+
 /**
  * Loop de produção do cron (main.ts). Roda contra o harness — só enfileira, não fala
  * com CRM/WAHA. Tick falhado loga e espera o intervalo (o próprio poll é a
@@ -296,13 +302,31 @@ export async function runCronLoop(
   cfg: CronLoopConfig,
   log: Logger,
   signal: AbortSignal,
+  maintenance?: CronMaintenanceTask,
 ): Promise<void> {
+  let nextMaintenanceAt = 0;
+  let maintenanceRunning = false;
   while (!signal.aborted) {
     try {
       const tick = await tickCron(pool, cfg, log);
       if (tick.fired + tick.retried + tick.disabled > 0) log.info('cron: tick processado', { ...tick });
     } catch (err) {
       log.error('cron: tick falhou — tenta no próximo intervalo', { error: errMsg(err) });
+    }
+    if (maintenance !== undefined && !maintenanceRunning && Date.now() >= nextMaintenanceAt) {
+      // A manutenção compartilha o scheduler existente, com ritmo independente
+      // para evitar varrer mensagens em cada tick de cron. Ela não segura o loop
+      // normal dos cron_jobs enquanto consulta o Storage.
+      nextMaintenanceAt = Date.now() + maintenance.intervalMs;
+      maintenanceRunning = true;
+      try {
+        void maintenance.run()
+          .catch((err) => log.error('cron: tarefa de manutenção falhou — tenta no próximo ciclo', { error: errMsg(err) }))
+          .finally(() => { maintenanceRunning = false; });
+      } catch (err) {
+        maintenanceRunning = false;
+        log.error('cron: tarefa de manutenção falhou — tenta no próximo ciclo', { error: errMsg(err) });
+      }
     }
     try {
       await sleep(cfg.intervalMs, undefined, { signal });

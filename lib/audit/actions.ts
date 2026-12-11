@@ -84,6 +84,7 @@ export type AuditAction =
   | "lead.tags_changed"
   | "message.sent"
   | "message.received"
+  | "message.card_regenerated"
   // Uma rodada do cron `recover-stuck-messages` que de fato marcou mensagem
   // como falha (rodada vazia não vira linha — varredura não é mutação).
   | "message.recover_stuck_run"

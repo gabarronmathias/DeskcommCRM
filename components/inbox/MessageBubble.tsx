@@ -1,9 +1,13 @@
 "use client";
+import { useState } from "react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { Check, Checks, Robot, WarningOctagon } from "@/lib/ui/icons";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
+import { apiClient } from "@/lib/api/client";
+import { toast } from "sonner";
 import type { Message } from "@/lib/types/messaging";
 import { CitationButton } from "@/components/ai/CitationButton";
 import { MediaRenderer } from "@/components/inbox/media/MediaRenderer";
@@ -15,6 +19,8 @@ import {
 interface Props {
   message: Message;
   debugCitations?: boolean;
+  canRegenerateCards?: boolean;
+  onCardRegenerated?: () => void;
 }
 
 function AckIndicator({ status }: { status: string }) {
@@ -30,7 +36,8 @@ function AckIndicator({ status }: { status: string }) {
   return null;
 }
 
-export function MessageBubble({ message, debugCitations }: Props) {
+export function MessageBubble({ message, debugCitations, canRegenerateCards = false, onCardRegenerated }: Props) {
+  const [regeneratingCard, setRegeneratingCard] = useState(false);
   const isOutbound = message.direction === "outbound";
   const time = format(new Date(message.sent_at), "HH:mm", { locale: ptBR });
   const isFailed = message.status === "failed";
@@ -45,6 +52,28 @@ export function MessageBubble({ message, debugCitations }: Props) {
   const editada = Boolean(message.edited_at) && !apagada;
   const aiGenerated = isAiGeneratedMessage(message.metadata);
   const citations = extractCitations(message.metadata);
+  const cardMetadata = typeof message.metadata?.sarah_order_card === "object" && message.metadata.sarah_order_card !== null
+    ? message.metadata.sarah_order_card as Record<string, unknown>
+    : null;
+  const orderId = typeof cardMetadata?.order_id === "string" ? cardMetadata.order_id : null;
+  const canRegenerateCard = canRegenerateCards && isOutbound && message.type === "text" && !hasMedia &&
+    cardMetadata?.version === 1 && cardMetadata.stage === "registered" &&
+    typeof cardMetadata.expired_at === "string" && typeof cardMetadata.expired_storage_path === "string" &&
+    orderId !== null;
+
+  const regenerateCard = async () => {
+    if (!orderId || regeneratingCard) return;
+    setRegeneratingCard(true);
+    try {
+      await apiClient.post(`/api/v1/orders/${encodeURIComponent(orderId)}/card/regenerate`, {}, { retry: false });
+      toast.success("Card restaurado no histórico. Nenhuma mensagem foi enviada ao cliente.");
+      await onCardRegenerated?.();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível regenerar o card.");
+    } finally {
+      setRegeneratingCard(false);
+    }
+  };
   const showCitationButton =
     isOutbound && aiGenerated && (debugCitations ?? false);
   const senderLabel = (() => {
@@ -95,6 +124,18 @@ export function MessageBubble({ message, debugCitations }: Props) {
 
             {message.body && (
               <p className="whitespace-pre-wrap break-words leading-snug">{message.body}</p>
+            )}
+            {canRegenerateCard && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="mt-1 h-7 px-2 text-xs text-current"
+                onClick={() => void regenerateCard()}
+                disabled={regeneratingCard}
+              >
+                {regeneratingCard ? "Regenerando card…" : "Regenerar imagem do pedido"}
+              </Button>
             )}
           </>
         )}

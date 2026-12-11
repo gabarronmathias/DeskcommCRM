@@ -181,6 +181,8 @@ export function ChatThread({ conversationId }: Props) {
                   key={`msg-${item.data.id}`}
                   message={item.data}
                   debugCitations={debugCitations}
+                  canRegenerateCards={canManage}
+                  onCardRegenerated={() => q.refetch()}
                 />
               ),
             )}

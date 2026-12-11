@@ -91,6 +91,12 @@ const envSchema = z.object({
   CRON_STAGGER_WINDOW_MS: z.coerce.number().int().min(0).default(RETORNO_STAGGER_WINDOW_MS_PADRAO),
   CRON_RETRY_BASE_MS: z.coerce.number().int().positive().default(30_000),
   CRON_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+  // Retenção dos PNGs do renderizador dos cards da Sarah (scheduler existente).
+  SARAH_ORDER_CARD_ACCEPTED_TTL_MS: z.coerce.number().int().positive().default(86_400_000),
+  SARAH_ORDER_CARD_ABANDONED_TTL_MS: z.coerce.number().int().positive().default(172_800_000),
+  SARAH_ORDER_CARD_CANCELLED_TTL_MS: z.coerce.number().int().positive().default(86_400_000),
+  SARAH_ORDER_CARD_RETENTION_INTERVAL_MS: z.coerce.number().int().positive().default(900_000),
+  SARAH_ORDER_CARD_RETENTION_BATCH_SIZE: z.coerce.number().int().positive().max(100).default(25),
   // Janela aceitável do retorno agendado — os DEFAULTS vêm de lib/followup/janela.ts
   // porque o mesmo agendamento é validado aqui (worker) e dentro do Next (a
   // capacidade que o dono liga na tela). Dois defaults fariam o MESMO horário ser

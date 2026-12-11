@@ -68,6 +68,7 @@ export const ACTION_CODES: string[] = [
   "conversation.closed",
   "message.sent",
   "message.received",
+  "message.card_regenerated",
   "contact.blocked",
   "ai.handoff_triggered",
   "ai.reactivated_by_agent",

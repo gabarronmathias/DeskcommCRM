@@ -220,6 +220,36 @@ const MARCA_CONGELADA: Record<string, EntradaDeMarca> = {
       "o teste verifica o contrato persistido de orders.external_provider; remover a constante do teste enfraqueceria a proteção contra alterar pedidos de outro provedor",
     marcas: ["deskcomm_food"],
   },
+  "app/api/v1/orders/[id]/card/regenerate/route.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "filtra o provider persistido para reconstruir cards somente de pedidos OMS nativos do tenant autenticado",
+    marcas: ["deskcomm_food", "deskcomm_food"],
+  },
+  "app/api/v1/orders/[id]/card/regenerate/route.test.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "o teste protege o escopo do pedido e do tenant no caminho de regeneração de card",
+    marcas: ["deskcomm_food", "deskcomm_food"],
+  },
+  "lib/foodservice/athos/order-card-retention.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "identifica pedidos OMS nativos na política de retenção de cards, sem tocar nos pedidos de outros provedores",
+    marcas: ["deskcomm_food"],
+  },
+  "lib/foodservice/athos/order-card.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "identifica o provider de origem necessário para reconstruir cards somente a partir do OMS nativo",
+    marcas: ["deskcomm_food"],
+  },
+  "lib/foodservice/athos/order-card.test.ts": {
+    categoria: "PROTOCOLO",
+    motivo:
+      "o teste protege o mapeamento de pedidos do provider OMS nativo para o renderer",
+    marcas: ["deskcomm_food"],
+  },
   "lib/auth/server.impersonation.test.ts": {
     categoria: "PROTOCOLO",
     motivo:

@@ -44,6 +44,9 @@ export interface ChannelSendInput {
     stage: "awaiting_confirmation" | "registered";
     /** Texto factual completo usado se o transporte recusar a imagem. */
     textFallbackBody: string;
+    /** Identidade do snapshot/OMS usada pelo renderizador e pela retenção. */
+    cartFingerprint: string;
+    orderId?: string | null;
   };
 }
 
