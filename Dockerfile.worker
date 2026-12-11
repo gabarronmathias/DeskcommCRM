@@ -2,6 +2,9 @@
 # Roda TS direto via tsx (sem build): os workers são I/O-bound e o cold start não importa.
 FROM node:22-alpine
 
+# Sharp/libvips renderiza o SVG do card no worker; Alpine não inclui fontes por padrão.
+RUN apk add --no-cache font-dejavu
+
 WORKDIR /app
 
 LABEL org.opencontainers.image.source="https://github.com/melgarafael/DeskcommCRM" \

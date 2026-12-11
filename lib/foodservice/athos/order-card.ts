@@ -202,7 +202,7 @@ function wrap(text: string, maxChars: number): string[] {
 }
 
 function text(x: number, y: number, value: string, size: number, fill: string, weight = 400, anchor = "start"): string {
-  return `<text x="${x}" y="${y}" fill="${fill}" font-family="Arial, sans-serif" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${escapeXml(value)}</text>`;
+  return `<text x="${x}" y="${y}" fill="${fill}" font-family="DejaVu Sans, sans-serif" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${escapeXml(value)}</text>`;
 }
 
 export function renderSarahOrderCardSvg(data: SarahOrderCardData): string {

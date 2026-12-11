@@ -19,6 +19,7 @@ describe("Sarah order cards", () => {
     expect(orderCardTextFallback(data!)).toMatch(/Total: R\$\s*132,90/);
     expect(orderCardTextFallback(data!)).not.toContain("Taxa de entrega");
     expect(renderSarahOrderCardSvg(data!)).toContain("Pizza Calabresa Grande");
+    expect(renderSarahOrderCardSvg(data!)).toContain('font-family="DejaVu Sans, sans-serif"');
     const png = await renderSarahOrderCardPng(data!);
     expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   });
