@@ -105,7 +105,7 @@ import { isStatusSendable } from '../../channels/meta/template-binding';
 import { capabilitiesOf } from '@/lib/channels/capabilities';
 import {
   orderCardCaption,
-  orderCardFromRuntimeData,
+  orderCardFromFoodserviceActionResult,
   orderCardTextFallback,
   renderSarahOrderCardPng,
   type SarahOrderCardData,
@@ -2028,15 +2028,23 @@ export async function runAgentTurn(
         }, action, inboundSignal, previousAssistantMessage);
         if (action.action === 'confirm_order') {
           orderCreatedThisTurn = result.ok && result.data.order_created === true;
-          pendingSarahOrderCard = result.ok && result.data.order_created === true
-            ? orderCardFromRuntimeData(result.data, 'registered', tenantRows[0]?.display_name ?? 'Estabelecimento')
-            : null;
+          pendingSarahOrderCard = orderCardFromFoodserviceActionResult(
+            action.action,
+            result,
+            tenantRows[0]?.display_name ?? 'Estabelecimento',
+          );
         } else if (!orderCreatedThisTurn && (action.action === 'set_checkout' || action.action === 'get_cart')) {
-          pendingSarahOrderCard = result.ok && result.data.checkout_ready === true
-            ? orderCardFromRuntimeData(result.data, 'awaiting_confirmation', tenantRows[0]?.display_name ?? 'Estabelecimento')
-            : null;
+          pendingSarahOrderCard = orderCardFromFoodserviceActionResult(
+            action.action,
+            result,
+            tenantRows[0]?.display_name ?? 'Estabelecimento',
+          );
         } else if (!orderCreatedThisTurn && (action.action === 'add_item' || action.action === 'remove_item' || action.action === 'set_quantity')) {
-          pendingSarahOrderCard = null;
+          pendingSarahOrderCard = orderCardFromFoodserviceActionResult(
+            action.action,
+            result,
+            tenantRows[0]?.display_name ?? 'Estabelecimento',
+          );
         }
         const categoryCandidates = Array.isArray(result.ok ? result.data.category_overview : null)
           ? (result.ok ? result.data.category_overview as Array<{ recommendation_candidates?: unknown[] }> : [])

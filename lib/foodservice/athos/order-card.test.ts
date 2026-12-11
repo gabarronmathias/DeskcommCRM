@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { orderCardFromRuntimeData, orderCardTextFallback, renderSarahOrderCardPng, renderSarahOrderCardSvg } from "./order-card";
+import { orderCardFromFoodserviceActionResult, orderCardFromRuntimeData, orderCardTextFallback, renderSarahOrderCardPng, renderSarahOrderCardSvg } from "./order-card";
 
 const cart = [
   { productName: "Pizza Calabresa Grande", quantity: 1, unitPriceCents: 11490, modifiers: [], notes: [] },
@@ -50,6 +50,29 @@ describe("Sarah order cards", () => {
 
   it("does not render a pre-confirmation card until checkout is complete", () => {
     expect(orderCardFromRuntimeData({ cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup", payment_method: "pix", checkout_ready: false }, "awaiting_confirmation", "Chopperia do Gordo")).toBeNull();
+  });
+
+  it("uses the authoritative add-item snapshot for the visual summary when checkout is ready", () => {
+    const result = orderCardFromFoodserviceActionResult("add_item", {
+      ok: true,
+      data: {
+        cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup",
+        payment_method: "pix", checkout_ready: true,
+      },
+    }, "Chopperia do Gordo");
+
+    expect(result).toMatchObject({ stage: "awaiting_confirmation", totalCents: 13290 });
+    expect(result?.items.map((item) => item.name)).toEqual(["Pizza Calabresa Grande", "Coca-Cola 2L"]);
+  });
+
+  it("keeps text as the path when cart changes are incomplete or fail", () => {
+    const incomplete = { ok: true, data: {
+      cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup",
+      payment_method: "pix", checkout_ready: false,
+    } };
+    expect(orderCardFromFoodserviceActionResult("add_item", incomplete, "Chopperia do Gordo")).toBeNull();
+    expect(orderCardFromFoodserviceActionResult("set_quantity", { ok: false }, "Chopperia do Gordo")).toBeNull();
+    expect(orderCardFromFoodserviceActionResult("search_catalog", { ok: true, data: {} }, "Chopperia do Gordo")).toBeNull();
   });
 });
 

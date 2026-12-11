@@ -104,6 +104,25 @@ export function orderCardFromRuntimeData(
   };
 }
 
+/** Select a visual summary only from a successful, authoritative cart/OMS tool result. */
+export function orderCardFromFoodserviceActionResult(
+  action: string,
+  result: { ok: boolean; data?: Record<string, unknown> },
+  establishment: string,
+): SarahOrderCardData | null {
+  if (!result.ok || !result.data) return null;
+
+  if (action === "confirm_order") {
+    return orderCardFromRuntimeData(result.data, "registered", establishment);
+  }
+
+  if (["get_cart", "add_item", "remove_item", "set_quantity", "set_checkout"].includes(action)) {
+    return orderCardFromRuntimeData(result.data, "awaiting_confirmation", establishment);
+  }
+
+  return null;
+}
+
 function methodLabel(method: string): string {
   const labels: Record<string, string> = {
     pix: "Pix",
