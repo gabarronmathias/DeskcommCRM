@@ -104,10 +104,9 @@ import { loadChannelProvider, runBeforeSend } from '../guardrails/before-send';
 import { isStatusSendable } from '../../channels/meta/template-binding';
 import { capabilitiesOf } from '@/lib/channels/capabilities';
 import {
-  orderCardCaption,
   orderCardFromFoodserviceActionResult,
   orderCardFingerprint,
-  orderCardTextFallback,
+  prepareSarahOrderCardWithinLimit,
   renderSarahOrderCardPng,
   type SarahOrderCardData,
 } from '@/lib/foodservice/athos/order-card';
@@ -347,6 +346,7 @@ export const AGENT_TOOL_DEFS = {
  * que o modelo não fez não vale um cliente sem resposta.
  */
 export const MAX_VETOS_DE_VOCABULARIO_INTERNO = 2;
+const ORDER_CARD_PREPARATION_TIMEOUT_MS = 1_500;
 
 /**
  * Job já saiu de 'running' por decisão do próprio run (ex.: cancelJob no veto
@@ -1588,8 +1588,9 @@ export async function runAgentTurn(
         sendMessageAttempted = true;
         if (isChopperiaSarah) await pendingSarahOrderCardActions.waitForPending();
         const orderCard = isChopperiaSarah ? pendingSarahOrderCard : null;
-        const cardTextFallback = orderCard ? orderCardTextFallback(orderCard) : null;
-        const guardedBody = cardTextFallback ?? body;
+        // Os guardrails avaliam a fala real da Sarah. Um resumo estruturado
+        // idêntico de pedidos distintos acionava spinning e suprimia o checkout.
+        const guardedBody = body;
         if (isChopperiaSarah && hasAcceptedOutboundInTurn(outcomes)) {
           return {
             ok: false,
@@ -1655,19 +1656,28 @@ export async function runAgentTurn(
             // `finalBody` = corpo após a cadeia (o disclosureGate F4-05 pode prependar o
             // disclosure via inject); é ELE que vai ao canal, não o `body` capturado da tool.
             send: (finalBody: string) => {
-              if (orderCard !== null && cardTextFallback !== null) {
+              if (orderCard !== null) {
                 return (async (): Promise<ChannelSendResult> => {
                   seq += 1;
                   const storagePath = `${tenantId}/${input.conversationId}/sarah-orders/${job.id}-${orderCard.stage}.png`;
-                  let media: { storagePath: string; mime: 'image/png'; sizeBytes: number; stage: SarahOrderCardData['stage']; textFallbackBody: string; cartFingerprint: string; orderId: string | null };
-                  try {
+                  type OrderCardMedia = {
+                    storagePath: string;
+                    mime: 'image/png';
+                    sizeBytes: number;
+                    stage: SarahOrderCardData['stage'];
+                    textFallbackBody: string;
+                    cartFingerprint: string;
+                    orderId: string | null;
+                  };
+                  const storage = deps.crmCfg.supabase.storage.from('whatsapp-media');
+                  let preparationTimedOut = false;
+                  const preparation = await prepareSarahOrderCardWithinLimit(async (): Promise<OrderCardMedia | null> => {
                     const png = await renderSarahOrderCardPng(orderCard);
                     if (png.byteLength > 5 * 1024 * 1024) throw new Error('order_card_too_large');
-                    const { error } = await deps.crmCfg.supabase.storage
-                      .from('whatsapp-media')
-                      .upload(storagePath, png, { contentType: 'image/png', upsert: true });
+                    if (preparationTimedOut) return null;
+                    const { error } = await storage.upload(storagePath, png, { contentType: 'image/png', upsert: true });
                     if (error) throw new Error(`order_card_storage_failed:${error.message}`);
-                    media = {
+                    const media: OrderCardMedia = {
                       storagePath,
                       mime: 'image/png',
                       sizeBytes: png.byteLength,
@@ -1676,9 +1686,20 @@ export async function runAgentTurn(
                       cartFingerprint: orderCardFingerprint(orderCard),
                       orderId: orderCard.orderId,
                     };
-                  } catch (err) {
-                    runLog.warn('renderização do card do pedido falhou; usando resumo textual', {
-                      error: err instanceof Error ? err.name : 'unknown',
+                    if (preparationTimedOut) {
+                      void storage.remove([storagePath]).then(({ error: removeError }) => {
+                        if (removeError) runLog.warn('limpeza do card que expirou falhou', { error: removeError.name });
+                      }).catch(() => runLog.warn('limpeza do card que expirou falhou', { error: 'storage_error' }));
+                      return null;
+                    }
+                    return media;
+                  }, () => {
+                    preparationTimedOut = true;
+                  }, ORDER_CARD_PREPARATION_TIMEOUT_MS);
+                  if (preparation.status !== 'ready' || preparation.value === null) {
+                    runLog.warn('preparação do card excedeu o limite ou falhou; usando resposta textual', {
+                      outcome: preparation.status,
+                      ...(preparation.status === 'failed' ? { error: preparation.errorName } : {}),
                     });
                     return channel.send({
                       tenantId,
@@ -1690,6 +1711,8 @@ export async function runAgentTurn(
                     });
                   }
 
+                  const media = preparation.value;
+
                   // Fora do catch de render/storage: uma falha de rede ambígua nunca
                   // dispara uma segunda mensagem que possa duplicar a primeira.
                   return channel.send({
@@ -1698,7 +1721,7 @@ export async function runAgentTurn(
                     jobId: job.id,
                     seq,
                     conversationId: input.conversationId,
-                    body: finalBody === cardTextFallback ? orderCardCaption(orderCard) : finalBody,
+                    body: finalBody,
                     media,
                   });
                 })();

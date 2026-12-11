@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { orderCardFingerprint, orderCardFromFoodserviceActionResult, orderCardFromOmsRecord, orderCardFromRuntimeData, orderCardTextFallback, renderSarahOrderCardPng, renderSarahOrderCardSvg } from "./order-card";
+import { decideSpinning, hashNormalized, normalizeCopy } from "@/lib/agent-engine/spinning/engine";
+import { SPINNING_DEFAULTS } from "@/lib/agent-engine/spinning/defaults";
+import { orderCardFingerprint, orderCardFromFoodserviceActionResult, orderCardFromOmsRecord, orderCardFromRuntimeData, orderCardTextFallback, prepareSarahOrderCardWithinLimit, renderSarahOrderCardPng, renderSarahOrderCardSvg } from "./order-card";
 
 const cart = [
   { productName: "Pizza Calabresa Grande", quantity: 1, unitPriceCents: 11490, modifiers: [], notes: [] },
@@ -8,6 +10,45 @@ const cart = [
 ];
 
 describe("Sarah order cards", () => {
+  it("guards the Sarah-authored response rather than repeating the structured order snapshot", () => {
+    const card = orderCardFromRuntimeData({
+      cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup",
+      payment_method: "pix", checkout_ready: true,
+    }, "awaiting_confirmation", "Chopperia do Gordo")!;
+    const normalizedSummary = normalizeCopy(orderCardTextFallback(card));
+    const recentCopies = Array.from({ length: 2 }, () => ({
+      normalizedText: normalizedSummary,
+      normalizedHash: hashNormalized(normalizedSummary),
+    }));
+
+    expect(decideSpinning({ candidate: normalizedSummary, window: recentCopies, knobs: SPINNING_DEFAULTS }))
+      .toMatchObject({ allow: false, code: "mass_identical" });
+    expect(decideSpinning({
+      candidate: "Perfeito, deixei retirada e Pix anotados. Confira o resumo e me confirme se estiver tudo certo.",
+      window: recentCopies,
+      knobs: SPINNING_DEFAULTS,
+    })).toEqual({ allow: true });
+  });
+
+  it("returns a bounded timeout so card preparation can immediately use the text response", async () => {
+    vi.useFakeTimers();
+    try {
+      const onTimeout = vi.fn();
+      const pending = prepareSarahOrderCardWithinLimit(() => new Promise<never>(() => {}), onTimeout, 1500);
+      await vi.advanceTimersByTimeAsync(1500);
+      await expect(pending).resolves.toEqual({ status: "timed_out" });
+      expect(onTimeout).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("converts render or storage errors into a text-fallback result", async () => {
+    await expect(prepareSarahOrderCardWithinLimit(async () => {
+      throw new Error("storage unavailable");
+    }, () => {}, 1500)).resolves.toEqual({ status: "failed", errorName: "Error" });
+  });
+
   it("renders the pre-confirmation card from the server cart snapshot and authoritative prices", async () => {
     const data = orderCardFromRuntimeData({
       cart_items: cart, subtotal_cents: 13290, delivery_fee_cents: 0, fulfillment: "pickup",
