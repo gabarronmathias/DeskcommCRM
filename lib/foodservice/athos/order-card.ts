@@ -3,6 +3,48 @@ import sharp from "sharp";
 
 export type SarahOrderCardStage = "awaiting_confirmation" | "registered";
 
+/** Temporarily disabled for automatic WhatsApp sends; manual rendering and retention stay available. */
+export const SARAH_ORDER_CARDS_AUTOMATIC_SEND_ENABLED = false;
+
+export function shouldSendSarahOrderCardAutomatically(isChopperiaSarah: boolean): boolean {
+  return isChopperiaSarah && SARAH_ORDER_CARDS_AUTOMATIC_SEND_ENABLED;
+}
+
+export const SARAH_ORDER_CARD_PREPARATION_TIMEOUT_MS = 1_500;
+
+export type SarahOrderCardPreparation<T> =
+  | { status: "ready"; value: T }
+  | { status: "timed_out" }
+  | { status: "failed"; errorName: string };
+
+/** Bound render + Storage work so an optional image never holds the text reply. */
+export async function prepareSarahOrderCardWithinLimit<T>(
+  prepare: () => Promise<T>,
+  onTimeout: () => void,
+  timeoutMs = SARAH_ORDER_CARD_PREPARATION_TIMEOUT_MS,
+): Promise<SarahOrderCardPreparation<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = Promise.resolve().then(prepare).then(
+    (value): SarahOrderCardPreparation<T> => ({ status: "ready", value }),
+    (error): SarahOrderCardPreparation<T> => ({
+      status: "failed",
+      errorName: error instanceof Error ? error.name : "unknown",
+    }),
+  );
+  const timeout = new Promise<SarahOrderCardPreparation<T>>((resolve) => {
+    timer = setTimeout(() => {
+      onTimeout();
+      resolve({ status: "timed_out" });
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export interface SarahOrderCardItem {
   name: string;
   quantity: number;
