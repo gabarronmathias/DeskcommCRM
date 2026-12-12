@@ -99,6 +99,11 @@ const envSchema = z.object({
   FOLLOWUP_MAX_AHEAD_MS: z.coerce.number().int().positive().default(RETORNO_MAX_AHEAD_MS_PADRAO),
   // TTL do prefixo estável de prompt cache (doutrina: 1h).
   LLM_CACHE_TTL: z.enum(['5m', '1h']).default('1h'),
+  // Estimativas por componente/step: opt-in para o harness, nunca registra conteúdo do prompt.
+  AGENT_PROMPT_COMPONENT_METRICS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   // Payload curado da tool get_lead_context.
   LEAD_CONTEXT_HISTORY_LIMIT: z.coerce.number().int().positive().default(20),
   LEAD_CONTEXT_MAX_TOKENS: z.coerce.number().int().positive().default(1_000),
@@ -114,8 +119,8 @@ const envSchema = z.object({
   COMPACTION_TRIGGER_MESSAGES: z.coerce.number().int().positive().default(40),
   COMPACTION_MODEL: z.string().min(1).optional(),
   COMPACTION_TRANSCRIPT_MAX_TOKENS: z.coerce.number().int().positive().default(400),
-  // Pruning de tool results antigos.
-  PRUNE_TOOL_RESULTS_WINDOW_TURNS: z.coerce.number().int().positive().default(4),
+  // Mantém dois resultados recentes e compacta resultados antigos entre steps.
+  PRUNE_TOOL_RESULTS_WINDOW_TURNS: z.coerce.number().int().positive().default(2),
   PRUNE_TOOL_RESULTS_MIN_RESULT_TOKENS: z.coerce.number().int().positive().default(200),
   // Skills situacionais — near-misses viram candidatos ao golden set (curadoria
   // humana; escrita por fs em runtime, gitignored).

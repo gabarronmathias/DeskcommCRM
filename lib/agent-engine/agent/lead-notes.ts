@@ -124,17 +124,19 @@ export async function buildNotesIndexBlock(
   tenantId: string,
   leadId: string,
   budgetTokens: number,
-): Promise<string> {
+): Promise<{ block: string; count: number }> {
   const entries = await getLeadNotesIndex(db, tenantId, leadId);
   const rendered = renderNotesIndex(entries);
   if (entries.length > 0 && estimateIndexTokens(entries) > budgetTokens) {
-    return (
-      'ATENÇÃO: o índice de notas excedeu o orçamento de tokens. Consolide as notas ' +
-      '(use save_lead_note com supersedes para fundir/substituir as antigas) antes de adicionar novas.\n' +
-      rendered
-    );
+    return {
+      count: entries.length,
+      block:
+        'ATENÇÃO: o índice de notas excedeu o orçamento de tokens. Consolide as notas ' +
+        '(use save_lead_note com supersedes para fundir/substituir as antigas) antes de adicionar novas.\n' +
+        rendered,
+    };
   }
-  return rendered;
+  return { block: rendered, count: entries.length };
 }
 
 /**
