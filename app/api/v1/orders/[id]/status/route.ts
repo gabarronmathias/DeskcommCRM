@@ -333,6 +333,7 @@ export async function PATCH(
     .from("orders")
     .update({
       food_status: targetStatus,
+      food_status_updated_at: new Date().toISOString(),
       status: genericStatus,
     })
     .eq("id", order.id)

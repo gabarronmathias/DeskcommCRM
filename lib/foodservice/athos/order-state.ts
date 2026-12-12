@@ -69,6 +69,8 @@ export interface AthosOrderSnapshot {
   deliveryNeighborhood: string | null;
   deliveryFeeCents: number | null;
   paymentMethod: string | null;
+  cashChangeNeeded: boolean | null;
+  cashChangeForCents: number | null;
 }
 
 export interface AthosCartItem {
@@ -98,6 +100,8 @@ export function emptyAthosOrderSnapshot(): AthosOrderSnapshot {
     deliveryNeighborhood: null,
     deliveryFeeCents: null,
     paymentMethod: null,
+    cashChangeNeeded: null,
+    cashChangeForCents: null,
   };
 }
 

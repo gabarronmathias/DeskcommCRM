@@ -141,6 +141,8 @@ export type FoodserviceAction =
       fulfillment?: 'delivery' | 'pickup';
       address?: string;
       paymentMethod?: 'pix' | 'cash' | 'credit_card' | 'debit_card';
+      cashChangeNeeded?: boolean;
+      cashChangeForCents?: number;
     }
   | { action: 'confirm_order' };
 
@@ -466,7 +468,37 @@ export async function runFoodserviceAction(
       }
       const configured = operation?.payment_methods ?? [];
       if (!configured.includes(action.paymentMethod)) return { ok: false, error: { code: 'payment_method_unavailable' } };
+      if (next.paymentMethod !== action.paymentMethod) {
+        next.cashChangeNeeded = null;
+        next.cashChangeForCents = null;
+      }
       next.paymentMethod = action.paymentMethod;
+    }
+    if (next.paymentMethod === 'cash') {
+      const choice = cashChangeChoiceFromText(
+        trustedInboundText,
+        trustedPreviousAssistantText,
+        snapshot.paymentMethod === 'cash' && (
+          snapshot.cashChangeNeeded === null ||
+          (snapshot.cashChangeNeeded === true && snapshot.cashChangeForCents === null)
+        ),
+      );
+      if ((action.cashChangeNeeded !== undefined || action.cashChangeForCents !== undefined) && choice === null) {
+        return { ok: false, error: { code: 'cash_change_requires_explicit_user_choice' } };
+      }
+      if (choice !== null) {
+        if (
+          (action.cashChangeNeeded !== undefined && action.cashChangeNeeded !== choice.needed) ||
+          (action.cashChangeForCents !== undefined && action.cashChangeForCents !== choice.amountCents)
+        ) {
+          return { ok: false, error: { code: 'cash_change_choice_mismatch' } };
+        }
+        next.cashChangeNeeded = choice.needed;
+        next.cashChangeForCents = choice.amountCents;
+      }
+    } else {
+      next.cashChangeNeeded = null;
+      next.cashChangeForCents = null;
     }
     next.state = isCheckoutReady(next) ? 'awaiting_confirmation' : 'collecting_checkout';
     if (next.state === 'awaiting_confirmation') next.confirmationToken ||= createConfirmationToken();
@@ -533,6 +565,16 @@ export async function runFoodserviceAction(
 }
 
 function snapshotData(snapshot: AthosOrderSnapshot): Record<string, unknown> {
+  const missingFields: string[] = [];
+  if (snapshot.fulfillment === null) missingFields.push('fulfillment');
+  if (snapshot.fulfillment === 'delivery' && !snapshot.deliveryAddress) missingFields.push('delivery_address');
+  if (snapshot.paymentMethod === null) missingFields.push('payment_method');
+  if (snapshot.paymentMethod === 'cash') {
+    if (snapshot.cashChangeNeeded === null) missingFields.push('cash_change_choice');
+    if (snapshot.cashChangeNeeded === true && snapshot.cashChangeForCents === null) {
+      missingFields.push('cash_change_amount');
+    }
+  }
   return {
     state: snapshot.state,
     cart_items: snapshot.cartItems,
@@ -541,6 +583,9 @@ function snapshotData(snapshot: AthosOrderSnapshot): Record<string, unknown> {
     delivery_address: snapshot.deliveryAddress,
     delivery_fee_cents: snapshot.deliveryFeeCents,
     payment_method: snapshot.paymentMethod,
+    cash_change_needed: snapshot.cashChangeNeeded,
+    cash_change_for_cents: snapshot.cashChangeForCents,
+    missing_fields: missingFields,
     checkout_ready: isCheckoutReady(snapshot),
   };
 }
@@ -693,6 +738,8 @@ async function handleConfirmation(
     deliveryAddress: next.deliveryAddress,
     deliveryFeeCents: next.deliveryFeeCents ?? 0,
     paymentMethod: next.paymentMethod,
+    cashChangeNeeded: next.cashChangeNeeded,
+    cashChangeForCents: next.cashChangeForCents,
   };
 
   try {
@@ -709,6 +756,8 @@ async function handleConfirmation(
         deliveryAddress: next.deliveryAddress,
         deliveryFeeCents: next.deliveryFeeCents ?? 0,
         paymentMethod: next.paymentMethod,
+        cashChangeNeeded: next.cashChangeNeeded,
+        cashChangeForCents: next.cashChangeForCents,
       });
       next = transitionAthosOrder(next, 'crm_recorded', {
         crmOrderId: created.orderId,
@@ -809,6 +858,8 @@ async function handleCartSelection(
     deliveryNeighborhood: startingNewOrder ? null : previousSnapshot.deliveryNeighborhood,
     deliveryFeeCents: fulfillment === 'pickup' ? 0 : previousSnapshot.deliveryFeeCents,
     paymentMethod: startingNewOrder ? null : previousSnapshot.paymentMethod,
+    cashChangeNeeded: startingNewOrder ? null : previousSnapshot.cashChangeNeeded,
+    cashChangeForCents: startingNewOrder ? null : previousSnapshot.cashChangeForCents,
     confirmationToken: startingNewOrder || previousSnapshot.confirmationToken === ''
       ? createConfirmationToken()
       : previousSnapshot.confirmationToken,
@@ -879,6 +930,31 @@ async function progressCheckout(
     return outcome(next, 'Qual forma de pagamento você prefere: Pix, dinheiro, crédito ou débito?', null);
   }
 
+  if (next.paymentMethod === 'cash') {
+    const waitingForChangeAnswer = snapshot.paymentMethod === 'cash' && (
+      snapshot.cashChangeNeeded === null ||
+      (snapshot.cashChangeNeeded === true && snapshot.cashChangeForCents === null)
+    );
+    const choice = cashChangeChoiceFromText(inboundText, '', waitingForChangeAnswer);
+    if (choice !== null) {
+      next.cashChangeNeeded = choice.needed;
+      next.cashChangeForCents = choice.amountCents;
+    }
+    if (next.cashChangeNeeded === null) {
+      next.state = 'collecting_checkout';
+      await persistAthosSnapshot(deps, next);
+      return outcome(next, 'Você precisa de troco? Se sim, para qual valor?', null);
+    }
+    if (next.cashChangeNeeded === true && next.cashChangeForCents === null) {
+      next.state = 'collecting_checkout';
+      await persistAthosSnapshot(deps, next);
+      return outcome(next, 'Para qual valor você precisa de troco?', null);
+    }
+  } else {
+    next.cashChangeNeeded = null;
+    next.cashChangeForCents = null;
+  }
+
   next.state = 'awaiting_confirmation';
   next.confirmationToken = next.confirmationToken || createConfirmationToken();
   await persistAthosSnapshot(deps, next);
@@ -919,6 +995,42 @@ function paymentMethodFromText(text: string): string | null {
   if (/\b(?:cr[eé]dito|credit)\b/i.test(text)) return 'credit_card';
   if (/\b(?:d[eé]bito|debit)\b/i.test(text)) return 'debit_card';
   return null;
+}
+
+function cashChangeChoiceFromText(
+  inboundText: string,
+  previousAssistantText: string,
+  awaitingAnswer: boolean,
+): { needed: boolean; amountCents: number | null } | null {
+  const normalized = normalizeAddress(inboundText);
+  const answeringChangeQuestion = awaitingAnswer || /\btroco\b/.test(normalizeAddress(previousAssistantText));
+  if (!answeringChangeQuestion && !/\btroco\b/.test(normalized)) return null;
+
+  if (
+    /\b(?:sem troco|nao (?:preciso|quero|necessito) (?:de )?troco|nao precisa(?: de)? troco)\b/.test(normalized) ||
+    (answeringChangeQuestion && /^\s*(?:nao|dispenso|sem necessidade)\b/.test(normalized))
+  ) {
+    return { needed: false, amountCents: null };
+  }
+
+  const amountCents = cashChangeAmountFromText(inboundText);
+  if (amountCents !== null) return { needed: true, amountCents };
+  if (answeringChangeQuestion && /^\s*(?:sim|preciso|quero|necessito)\b/.test(normalized)) {
+    return { needed: true, amountCents: null };
+  }
+  return null;
+}
+
+function cashChangeAmountFromText(text: string): number | null {
+  const value = text.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[,.]\d{1,2})?)/i)?.[1];
+  if (!value) return null;
+  const normalized = value.includes(',')
+    ? value.replace(/\./g, '').replace(',', '.')
+    : /\.\d{1,2}$/.test(value)
+      ? value
+      : value.replace(/\./g, '');
+  const cents = Math.round(Number(normalized) * 100);
+  return Number.isSafeInteger(cents) && cents > 0 && cents <= 100_000_000 ? cents : null;
 }
 
 function validateAndQuoteAddress(
@@ -968,7 +1080,10 @@ function isLikelyDeliveryAddress(value: string): boolean {
 }
 
 function isCheckoutReady(snapshot: AthosOrderSnapshot): boolean {
-  return snapshot.fulfillment !== null && snapshot.paymentMethod !== null &&
+  const cashChangeComplete = snapshot.paymentMethod !== 'cash' ||
+    snapshot.cashChangeNeeded === false ||
+    (snapshot.cashChangeNeeded === true && snapshot.cashChangeForCents !== null && snapshot.cashChangeForCents > 0);
+  return snapshot.fulfillment !== null && snapshot.paymentMethod !== null && cashChangeComplete &&
     (snapshot.fulfillment === 'pickup' || (
       Boolean(snapshot.deliveryAddress) && Boolean(snapshot.deliveryCity) &&
       Boolean(snapshot.deliveryNeighborhood) && snapshot.deliveryFeeCents !== null
