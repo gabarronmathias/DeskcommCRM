@@ -63,6 +63,7 @@ import {
   isLeadInHandoff,
   performHumanHandoff,
   requestHumanHandoffInputSchema,
+  shouldDeferHandoffForIncompleteDeliveryAddress,
 } from './human-handoff';
 import { maybeCompact, renderCompactedSummary, trimTranscriptToBudget, type CompactionKnobs } from './compaction';
 import { pruneToolResults, type PruneToolResultsKnobs } from './prune-tool-results';
@@ -129,7 +130,13 @@ import {
 } from '../guardrails/jailbreak/classifier';
 import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
 import { prepareHomologationJourney } from '../../foodservice/athos/homologation-journey';
-import { runFoodserviceAction, type FoodserviceAction, type RuntimeCatalogReadCache } from '../../foodservice/athos/runtime-wiring';
+import {
+  captureExplicitCheckoutFactsFromInbound,
+  runFoodserviceAction,
+  type FoodserviceAction,
+  type RuntimeCatalogReadCache,
+} from '../../foodservice/athos/runtime-wiring';
+import { loadAthosSnapshotFromMetadata } from '../../foodservice/athos/runtime-repository';
 
 /**
  * Superfície ESTÁTICA das tools do agente (description + inputSchema) — parte do
@@ -223,6 +230,8 @@ export const AGENT_TOOL_DEFS = {
       'Solicita que uma pessoa assuma a conversa após pedido explícito do cliente ou situação excepcional ' +
       'de segurança/alergia, reclamação séria ou assunto jurídico/financeiro sensível. Produto ausente ou ' +
       'busca vazia não autoriza transferência: ofereça confirmar com a equipe e aguarde consentimento. ' +
+      'Falha recuperável ao validar ou completar um endereço não é exceção: preserve os dados já informados, ' +
+      'peça somente o campo faltante ou uma correção e continue o atendimento. ' +
       'Informe basis somente para uma exceção real que não seja apenas a ausência do produto. O runtime agenda o handoff após a resposta.',
     // Schema LARGO para o SDK (o modelo vê o campo); a validação REAL é a whitelist .strict()
     // + guard de prototype pollution dentro de applyRequestHumanHandoff — campo extra/forjado
@@ -322,7 +331,7 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Se payment_method for cash, pergunte se a pessoa precisa de troco e, se sim, para qual valor; nunca presuma a resposta. Depois registre cash_change_needed e cash_change_for_cents somente conforme a resposta explícita. Aguarde checkout_ready:true antes de solicitar confirmação do pedido. O servidor valida disponibilidade, região, frete, pagamento e a resposta sobre troco; payment_method é preferência, nunca cobrança.',
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O servidor acumula rua, complemento, bairro e cidade informados em mensagens sucessivas; correções substituem o componente corrigido e só viram endereço válido após a política do tenant aprovar a região e calcular o frete. Se a resposta trouxer missing_fields, peça somente o dado faltante e continue sem handoff. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Se payment_method for cash, pergunte se a pessoa precisa de troco e, se sim, para qual valor; nunca presuma a resposta. Depois registre cash_change_needed e cash_change_for_cents somente conforme a resposta explícita. Aguarde checkout_ready:true antes de solicitar confirmação do pedido. O servidor valida disponibilidade, região, frete, pagamento e a resposta sobre troco; payment_method é preferência, nunca cobrança.',
     inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional(), cash_change_needed: z.boolean().optional(), cash_change_for_cents: z.number().int().min(1).max(100_000_000).optional() }).strict(),
   },
   foodservice_confirm_order: {
@@ -896,6 +905,7 @@ export async function runAgentTurn(
   const contextKnobs = { historyLimit: deps.knobs.historyLimit, maxTokens: deps.knobs.maxContextTokens };
   // Contexto do RUN em toda linha de log do turno (F2-16): job_id É o run id.
   const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
+  const clock = deps.clock ?? ((): Date => new Date());
   runLog.info("sarah latency: worker started", {
     correlation_id: job.id, conversation_id: input.conversationId,
     queue_wait_ms: Math.max(0, Date.now() - new Date(job.created_at).getTime()),
@@ -1161,6 +1171,27 @@ export async function runAgentTurn(
     return; // bot silencia: sem modelo, sem envio neste turno
   }
 
+  // Checkout state must not depend on whether the model elects to call its tool.
+  // Persist only explicit facts from the current inbound; this is scoped to the
+  // active tenant/conversation and does not send a message or create an order.
+  // A persistence failure is observable but must not suppress the customer reply.
+  if (isChopperiaSarah) {
+    try {
+      await captureExplicitCheckoutFactsFromInbound({
+        pool,
+        organizationId: tenantId,
+        contactId: leadId,
+        conversationId: input.conversationId,
+        tenantSlug: tenantRows[0]?.slug ?? '',
+        now: clock(),
+      }, inboundSignal, previousAssistantMessage);
+    } catch (err) {
+      runLog.warn('falha ao persistir fatos explícitos do checkout antes da resposta', {
+        error: err instanceof Error ? err.name : 'unknown',
+      });
+    }
+  }
+
   // F3-07: compaction + flush pré-compaction. Quando o histórico cresce além do limiar,
   // o FLUSH grava as notas duráveis (lead_notes) e a compaction resume a conversa com o
   // modelo BARATO; o resumo compactado entra no lugar do rolling summary e o transcript
@@ -1247,7 +1278,6 @@ export async function runAgentTurn(
   const turnCrmCfg =
     agentConfig !== null ? { ...deps.crmCfg, agentActorId: agentConfig.agentId } : deps.crmCfg;
   const channel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, turnCrmCfg)))(pool);
-  const clock = deps.clock ?? ((): Date => new Date());
   // STOP lido no turno (fonte: CRM via get_lead_context) — combinado com o cache
   // durável leads.is_opted_out no gate 1 da cadeia (F2-13).
   const optedOutThisTurn = openingContext.context.contact.is_blocked;
@@ -1941,6 +1971,22 @@ export async function runAgentTurn(
               message: 'A transferência não pode se apoiar em uma busca vazia no catálogo, mesmo com basis. Informe que não encontrou o produto e pergunte se o cliente quer que a equipe confirme; não diga que o encaminhamento ocorreu. Se houver uma situação excepcional independente da ausência do produto, trate-a em um turno próprio.',
             },
           };
+        }
+        if (isChopperiaSarah && parsed.data.basis === undefined) {
+          const orderSnapshot = await loadAthosSnapshotFromMetadata({
+            pool,
+            organizationId: tenantId,
+            conversationId: input.conversationId,
+          });
+          if (shouldDeferHandoffForIncompleteDeliveryAddress(orderSnapshot, parsed.data.basis)) {
+            return {
+              ok: false,
+              error: {
+                code: 'delivery_address_resolution_in_progress',
+                message: 'O endereço do checkout ainda está incompleto ou em correção. Não transfira nem diga que chamou a equipe; preserve o que já foi informado, peça somente o dado faltante e continue. O cliente pode solicitar atendimento humano explicitamente; exceções reais de segurança, reclamação séria ou assunto jurídico/financeiro usam a base tipada.',
+              },
+            };
+          }
         }
         pendingHumanHandoff.current = parsed.data;
         return {
