@@ -18000,6 +18000,7 @@ begin
 end $$;
 
 -- Estado operacional consumido pela central OMS foodservice.
+-- ---- 20261212100000_0189_oms_food_order_status ----
 alter table public.orders
   add column if not exists food_status text not null default 'new',
   add column if not exists food_status_updated_at timestamptz not null default now();
