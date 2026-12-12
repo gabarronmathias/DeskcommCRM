@@ -66,7 +66,8 @@ import {
   shouldDeferHandoffForIncompleteDeliveryAddress,
 } from './human-handoff';
 import { maybeCompact, renderCompactedSummary, trimTranscriptToBudget, type CompactionKnobs } from './compaction';
-import { pruneToolResults, type PruneToolResultsKnobs } from './prune-tool-results';
+import type { PruneToolResultsKnobs } from './prune-tool-results';
+import { buildSelectiveCheckpointMessages, SELECTIVE_CHECKPOINT_SYSTEM } from './checkpoint-context';
 import {
   classifyStage,
   recordStageDivergenceCandidate,
@@ -494,6 +495,8 @@ export interface InboundTurnKnobs {
    * do env; testes que não o exercitam o omitem sem custo.
    */
   prune?: PruneToolResultsKnobs;
+  /** Ativa estimativas de tokens por componente somente no harness de homologação. */
+  measurePromptTokenComponents?: boolean;
   /**
    * Skills situacionais (F3-09): diretório onde os near-misses de matching viram
    * candidatos ao golden set (GOLDEN_CANDIDATES_DIR). Ausente = misses NÃO gravados (o
@@ -2460,6 +2463,7 @@ export async function runAgentTurn(
       stopAfterSuccessfulTools: ['send_message', 'send_template'],
       maxSteps,
       toolResultPruning: deps.knobs.prune,
+      measurePromptTokenComponents: deps.knobs.measurePromptTokenComponents === true,
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
@@ -2550,16 +2554,15 @@ export async function runAgentTurn(
     throw runError;
   }
 
-  // F3-10: poda os tool results antigos da fita do run ANTES de reenviá-los no fechamento
-  // (é onde a fita inteira é re-serializada num prompt) — o conteúdo durável já foi para
-  // lead_notes pelo flush (F3-07), então o stub não perde nada recuperável. Opera SÓ no
-  // sufixo por-lead, nunca no prefixo estável (regra de cache 15).
-  const responseMessages =
-    deps.knobs.prune !== undefined
-      ? pruneToolResults(turn.result.response.messages, deps.knobs.prune)
-      : turn.result.response.messages;
-
-  // Fechamento imposto pelo runtime: 2ª chamada, mesma conversa, só o checkpoint.
+  // Fechamento imposto pelo runtime: 2ª chamada, somente a memória estruturada
+  // anterior, o diálogo recente e o texto gerado nesta chamada — sem replay de
+  // prompt comercial, schemas de ferramentas ou resultados de catálogo.
+  const checkpointMessages = buildSelectiveCheckpointMessages({
+    previous: effectivePrevious,
+    recentMessages: effectiveContext.messages,
+    currentInbound: inboundSignal,
+    agentMessages: turn.result.response.messages,
+  });
   const closing = await runModelCall(
     pool,
     deps.llmCfg,
@@ -2578,14 +2581,9 @@ export async function runAgentTurn(
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),
-      system,
-      messages: [
-        // prune: o checkpoint reusa a abertura só como texto — a mídia nativa (cara) já
-        // fez seu trabalho na 1ª chamada e não precisa ir de novo.
-        ...openingTextOnly,
-        ...responseMessages,
-        { role: 'user', content: CHECKPOINT_INSTRUCTION },
-      ],
+      system: `${SELECTIVE_CHECKPOINT_SYSTEM}\n\n${CHECKPOINT_INSTRUCTION}`,
+      messages: checkpointMessages,
+      measurePromptTokenComponents: deps.knobs.measurePromptTokenComponents === true,
     },
     { registry: deps.registry, log: runLog },
   );
