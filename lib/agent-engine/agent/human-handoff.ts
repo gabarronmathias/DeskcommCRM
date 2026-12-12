@@ -20,6 +20,7 @@
  */
 import { z } from 'zod';
 import type pg from 'pg';
+import type { AthosOrderSnapshot } from '../../foodservice/athos/order-state';
 
 import { expectativaDeAtendimento } from '@/lib/escalacao/disponibilidade';
 import { emitAgentActivityForContact } from '@/lib/leads/agent-activity';
@@ -60,6 +61,20 @@ export function detectHumanHandoffRequest(message: string): boolean {
   if (message.trim() === '') return false;
   const normalized = normalize(message);
   return HUMAN_HANDOFF_PATTERNS.some((re) => re.test(normalized));
+}
+
+/**
+ * Um erro recuperável de endereço não autoriza transferir uma entrega em curso.
+ * Pedido explícito do cliente já é tratado antes da LLM; as exceções de política
+ * só passam pelo handoff do modelo quando ele fornece uma base tipada.
+ */
+export function shouldDeferHandoffForIncompleteDeliveryAddress(
+  snapshot: AthosOrderSnapshot,
+  basis: 'safety_or_allergy' | 'serious_complaint' | 'sensitive_legal_or_financial' | undefined,
+): boolean {
+  if (basis !== undefined || snapshot.cartItems.length === 0 || snapshot.fulfillment !== 'delivery') return false;
+  if (snapshot.state === 'completed' || snapshot.state === 'crm_recorded') return false;
+  return !snapshot.deliveryAddress || !snapshot.deliveryCity || !snapshot.deliveryNeighborhood || snapshot.deliveryFeeCents === null;
 }
 
 /**
