@@ -322,11 +322,11 @@ export const AGENT_TOOL_DEFS = {
     inputSchema: z.object({ product_id: z.string().uuid(), quantity: z.number().int().min(1).max(99) }).strict(),
   },
   foodservice_set_checkout: {
-    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Aguarde ok:true antes de afirmar sucesso. O servidor valida disponibilidade, região, frete e pagamento; payment_method é preferência, nunca cobrança.',
-    inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional() }).strict(),
+    description: 'Registra somente dados explicitamente informados nesta mensagem. Se a única mudança é fulfillment, endereço ou pagamento, chame set_checkout diretamente sem ler o carrinho antes. O retorno contém o snapshot autoritativo completo do carrinho e checkout; use esses dados sem chamar foodservice_read_cart somente para reler o mesmo estado. Informe address somente para delivery; pickup não exige nem utiliza endereço. Se payment_method for cash, pergunte se a pessoa precisa de troco e, se sim, para qual valor; nunca presuma a resposta. Depois registre cash_change_needed e cash_change_for_cents somente conforme a resposta explícita. Aguarde checkout_ready:true antes de solicitar confirmação do pedido. O servidor valida disponibilidade, região, frete, pagamento e a resposta sobre troco; payment_method é preferência, nunca cobrança.',
+    inputSchema: z.object({ fulfillment: z.enum(['delivery', 'pickup']).optional(), address: z.string().min(5).max(500).optional(), payment_method: z.enum(['pix', 'cash', 'credit_card', 'debit_card']).optional(), cash_change_needed: z.boolean().optional(), cash_change_for_cents: z.number().int().min(1).max(100_000_000).optional() }).strict(),
   },
   foodservice_confirm_order: {
-    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Se o contexto já contém checkout_ready:true e o cliente não alterou o pedido desde então, chame confirm_order diretamente sem repetir get_cart ou set_checkout; o servidor revalida completude, tenant e confirmação explícita. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
+    description: 'Cria pedido pending no OMS apenas com checkout completo e confirmação explícita na última mensagem inbound. Para dinheiro, checkout completo também exige resposta explícita sobre troco e o valor, se necessário. Se o contexto já contém checkout_ready:true e o cliente não alterou o pedido desde então, chame confirm_order diretamente sem repetir get_cart ou set_checkout; o servidor revalida completude, tenant e confirmação explícita. Persistência não significa aceite pela equipe; payment_method é preferência, sem cobrança.',
     inputSchema: z.object({}).strict(),
   },
 } as const;
@@ -2019,9 +2019,11 @@ export async function runAgentTurn(
       execute: async ({ product_id, quantity }) => executeFoodserviceAction({ action: 'set_quantity', productId: product_id, quantity }),
     });
     rawTools.foodservice_set_checkout = tool({ ...AGENT_TOOL_DEFS.foodservice_set_checkout,
-      execute: async ({ fulfillment, address, payment_method }) => executeFoodserviceAction({
+      execute: async ({ fulfillment, address, payment_method, cash_change_needed, cash_change_for_cents }) => executeFoodserviceAction({
         action: 'set_checkout', ...(fulfillment ? { fulfillment } : {}), ...(address ? { address } : {}),
         ...(payment_method ? { paymentMethod: payment_method } : {}),
+        ...(cash_change_needed !== undefined ? { cashChangeNeeded: cash_change_needed } : {}),
+        ...(cash_change_for_cents !== undefined ? { cashChangeForCents: cash_change_for_cents } : {}),
       }),
     });
     rawTools.foodservice_confirm_order = tool({ ...AGENT_TOOL_DEFS.foodservice_confirm_order,

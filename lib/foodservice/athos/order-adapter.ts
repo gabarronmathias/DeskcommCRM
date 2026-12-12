@@ -40,6 +40,8 @@ export interface AthosOrderWriteInput {
   deliveryAddress?: string | null;
   deliveryFeeCents?: number;
   paymentMethod?: string | null;
+  cashChangeNeeded?: boolean | null;
+  cashChangeForCents?: number | null;
 }
 
 export interface AthosOrderWriteResult {

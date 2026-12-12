@@ -682,6 +682,110 @@ describe('Sarah foodservice structured actions', () => {
     expect(result).toMatchObject({ ok: true, data: { payment_method: 'pix' } });
   });
 
+  it('requires and persists an explicit cash change answer before checkout is ready', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      fulfillment: 'pickup',
+      deliveryFeeCents: 0,
+      cartItems: [{
+        externalProductId: fixture.catalog.products[0]!.id,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const paymentChoice = await runFoodserviceAction(deps, {
+      action: 'set_checkout', paymentMethod: 'cash',
+    }, 'Vou pagar em dinheiro');
+    expect(paymentChoice).toMatchObject({
+      ok: true,
+      data: {
+        payment_method: 'cash',
+        cash_change_needed: null,
+        checkout_ready: false,
+        missing_fields: ['cash_change_choice'],
+      },
+    });
+
+    fixture.snapshot = { ...fixture.snapshot, paymentMethod: 'cash' };
+    const changeAnswer = await runFoodserviceAction(deps, {
+      action: 'set_checkout', cashChangeNeeded: true, cashChangeForCents: 20000,
+    }, 'Para R$ 200', 'Você precisa de troco? Se sim, para qual valor?');
+
+    expect(changeAnswer).toMatchObject({
+      ok: true,
+      data: {
+        cash_change_needed: true,
+        cash_change_for_cents: 20000,
+        checkout_ready: true,
+      },
+    });
+    expect(fixture.persist).toHaveBeenLastCalledWith(deps, expect.objectContaining({
+      cashChangeNeeded: true,
+      cashChangeForCents: 20000,
+    }));
+  });
+
+  it('records an explicit no-change answer for cash without inventing an amount', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      fulfillment: 'pickup',
+      deliveryFeeCents: 0,
+      cartItems: [{
+        externalProductId: fixture.catalog.products[0]!.id,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, {
+      action: 'set_checkout', paymentMethod: 'cash', cashChangeNeeded: false,
+    }, 'Dinheiro, não preciso de troco');
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        cash_change_needed: false,
+        cash_change_for_cents: null,
+        checkout_ready: true,
+      },
+    });
+  });
+
+  it('does not allow a cash order confirmation before the change choice is recorded', async () => {
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'awaiting_confirmation',
+      fulfillment: 'pickup',
+      deliveryFeeCents: 0,
+      paymentMethod: 'cash',
+      cartItems: [{
+        externalProductId: fixture.catalog.products[0]!.id,
+        productName: 'Pizza Portuguesa Grande',
+        quantity: 1,
+        unitPriceCents: 11490,
+        modifiers: [],
+      }],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'confirm_order' }, 'Confirmo o pedido');
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'checkout_incomplete',
+        details: { missing_fields: ['cash_change_choice'] },
+      },
+    });
+    expect(fixture.createOrder).not.toHaveBeenCalled();
+  });
+
   it('completes pickup checkout when the model includes an irrelevant delivery address', async () => {
     fixture.snapshot = {
       ...emptyAthosOrderSnapshot(),

@@ -352,6 +352,8 @@ export interface InternalCrmOrderInput {
   deliveryAddress: string | null;
   deliveryFeeCents: number;
   paymentMethod: string | null;
+  cashChangeNeeded?: boolean | null;
+  cashChangeForCents?: number | null;
 }
 
 export interface InternalCrmOrderResult {
@@ -452,6 +454,11 @@ export function buildInternalOrderPayload(input: InternalCrmOrderInput): Record<
         : null,
     address_notes: input.deliveryAddress,
     payment_method: input.paymentMethod,
+    cash_change_needed: input.cashChangeNeeded ?? null,
+    cash_change_for_cents: input.cashChangeForCents ?? null,
+    // Escolher um meio de pagamento não significa que a cobrança foi recebida.
+    payment_status: 'not_collected',
+    payment_recorded: false,
     delivery_fee_cents: input.deliveryFeeCents,
     integration_status: 'not_applicable',
     items: input.cartItems.map((item) => ({
