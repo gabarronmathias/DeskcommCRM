@@ -27,6 +27,7 @@ import {
 import {
   transitionAthosOrder,
   type AthosOrderState,
+  type AthosDeliveryAddressDraft,
   type AthosCartItem,
   type AthosOrderSnapshot,
   emptyAthosOrderSnapshot,
@@ -219,7 +220,7 @@ export async function runFoodserviceAction(
     const excluded = new Set(action.action === 'recommend_products' ? action.excludeProductIds ?? [] : []);
     const strongestScore = ranked[0]?.score ?? 0;
     const relevantMatches = action.action === 'recommend_products'
-      ? (strongestScore >= 800 ? ranked.filter(({ score }) => score === strongestScore) : [])
+      ? (strongestScore >= 400 ? ranked.filter(({ score }) => score === strongestScore) : [])
       : (strongestScore >= 800 ? ranked.filter(({ score }) => score === strongestScore) : ranked);
     const matches = relevantMatches.filter(({ product }) => !excluded.has(product.id)
       && (action.action !== 'recommend_products' || action.priceCeilingCents === undefined
@@ -403,10 +404,25 @@ export async function runFoodserviceAction(
         .map((modifier) => ({ name: modifier.name, priceDeltaCents: modifier.priceDeltaCents })),
       ...(action.notes?.length ? { notes: [...new Set(action.notes.map((note) => note.trim()).filter(Boolean))] } : {}),
     };
+    const requestedFulfillment = fulfillmentFromText(trustedInboundText);
+    const operation = requestedFulfillment === null
+      ? null
+      : await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
+    const requestedFulfillmentEnabled = requestedFulfillment === null
+      ? false
+      : requestedFulfillment === 'delivery' ? operation?.delivery_enabled === true : operation?.pickup_enabled === true;
+    const fulfillmentUpdate = requestedFulfillmentEnabled && requestedFulfillment !== null
+      ? requestedFulfillment === 'pickup'
+        ? { fulfillment: 'pickup' as const, deliveryAddress: null, deliveryAddressDraft: null,
+            deliveryCity: null, deliveryNeighborhood: null, deliveryFeeCents: 0 }
+        : { fulfillment: 'delivery' as const, deliveryCity: null, deliveryNeighborhood: null,
+            deliveryFeeCents: null }
+      : {};
     const next = await persistAthosSnapshot(deps, {
       ...nextBase,
       cartItems: mergeCart(nextBase.cartItems, [item]),
       state: 'collecting_checkout',
+      ...fulfillmentUpdate,
       updatedAt: new Date().toISOString(),
     });
     return { ok: true, data: snapshotData(next) };
@@ -435,44 +451,90 @@ export async function runFoodserviceAction(
   if (action.action === 'set_checkout') {
     const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
     const next: AthosOrderSnapshot = { ...snapshot };
-    if (action.fulfillment !== undefined) {
-      const enabled = action.fulfillment === 'delivery' ? operation?.delivery_enabled : operation?.pickup_enabled;
+    let addressError: { code: string; details?: Record<string, unknown> } | null = null;
+    let checkoutDataError: { code: string } | null = null;
+    const explicitlyStatedFulfillment = fulfillmentFromText(trustedInboundText);
+    const requestedFulfillment = explicitlyStatedFulfillment ?? action.fulfillment ?? undefined;
+    if (requestedFulfillment !== undefined) {
+      const enabled = requestedFulfillment === 'delivery' ? operation?.delivery_enabled : operation?.pickup_enabled;
       if (enabled !== true) return { ok: false, error: { code: 'fulfillment_unavailable' } };
-      next.fulfillment = action.fulfillment;
-      if (action.fulfillment === 'pickup') {
+      const previousFulfillment = next.fulfillment;
+      next.fulfillment = requestedFulfillment;
+      if (requestedFulfillment === 'pickup') {
         next.deliveryAddress = null;
+        next.deliveryAddressDraft = null;
         next.deliveryCity = null;
         next.deliveryNeighborhood = null;
         next.deliveryFeeCents = 0;
-      } else {
+      } else if (previousFulfillment !== 'delivery') {
+        next.deliveryCity = null;
+        next.deliveryNeighborhood = null;
         next.deliveryFeeCents = null;
       }
     }
-    if (action.address !== undefined) {
+    const existingDraft = next.deliveryAddressDraft
+      ?? parseDeliveryAddressDraft(next.deliveryAddress ?? '', operation?.service_areas ?? []);
+    const inboundContainsAddress = next.fulfillment === 'delivery'
+      && isAddressCorrectionInput(trustedInboundText, operation?.service_areas ?? [], existingDraft);
+    // Persist explicit address facts from the current customer message even if
+    // the model's tool arguments omit `address`. The inbound message is the
+    // source of truth for successive components and corrections.
+    const addressInput = inboundContainsAddress ? trustedInboundText : undefined;
+    if (addressInput !== undefined) {
       // Address is meaningful only for delivery. LLM tool payloads may include
       // stale/irrelevant address data while the customer selects pickup; it
       // must not invalidate the other explicitly selected checkout fields.
       if (next.fulfillment !== 'pickup') {
         if (next.fulfillment !== 'delivery') return { ok: false, error: { code: 'delivery_requires_delivery_fulfillment' } };
-        const address = validateAndQuoteAddress(action.address, next.cartItems, operation, deps.now);
-        if (address.kind !== 'ok') return { ok: false, error: { code: address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_address_invalid' } };
-        next.deliveryAddress = action.address.trim();
-        next.deliveryCity = address.city;
-        next.deliveryNeighborhood = address.neighborhood;
-        next.deliveryFeeCents = address.feeCents;
+        const draft = mergeDeliveryAddressDraft(
+          existingDraft,
+          addressInput,
+          operation?.service_areas ?? [],
+        );
+        next.deliveryAddressDraft = draft;
+        next.deliveryAddress = formatDeliveryAddressDraft(draft);
+        // Toda correção invalida o cálculo anterior; só a política pode restaurá-lo.
+        next.deliveryCity = null;
+        next.deliveryNeighborhood = null;
+        next.deliveryFeeCents = null;
+        next.confirmationToken = '';
+        const address = validateAndQuoteAddress(draft, next.cartItems, operation, deps.now);
+        if (address.kind === 'ok') {
+          next.deliveryCity = address.city;
+          next.deliveryNeighborhood = address.neighborhood;
+          next.deliveryFeeCents = address.feeCents;
+        } else {
+          addressError = address.kind === 'blocked'
+            ? { code: 'delivery_area_blocked' }
+            : address.kind === 'outside_area'
+              ? { code: 'delivery_area_outside_service_area' }
+              : address.kind === 'incomplete'
+                ? {
+                    code: 'delivery_location_incomplete',
+                    details: { missing_fields: address.missingFields, delivery_address: next.deliveryAddress },
+                  }
+                : { code: 'delivery_policy_unavailable' };
+        }
       }
     }
-    if (action.paymentMethod !== undefined) {
-      if (paymentMethodFromText(trustedInboundText) !== action.paymentMethod) {
-        return { ok: false, error: { code: 'payment_method_requires_explicit_user_choice' } };
-      }
+    const explicitlyStatedPayment = paymentMethodFromText(trustedInboundText);
+    if (action.paymentMethod !== undefined && explicitlyStatedPayment === null
+      && snapshot.paymentMethod !== action.paymentMethod) {
+      checkoutDataError = { code: 'payment_method_requires_explicit_user_choice' };
+    }
+    const requestedPaymentMethod = explicitlyStatedPayment
+      ?? (action.paymentMethod === snapshot.paymentMethod ? action.paymentMethod : undefined);
+    if (requestedPaymentMethod !== undefined) {
       const configured = operation?.payment_methods ?? [];
-      if (!configured.includes(action.paymentMethod)) return { ok: false, error: { code: 'payment_method_unavailable' } };
-      if (next.paymentMethod !== action.paymentMethod) {
-        next.cashChangeNeeded = null;
-        next.cashChangeForCents = null;
+      if (!configured.includes(requestedPaymentMethod)) {
+        checkoutDataError = { code: 'payment_method_unavailable' };
+      } else {
+        if (next.paymentMethod !== requestedPaymentMethod) {
+          next.cashChangeNeeded = null;
+          next.cashChangeForCents = null;
+        }
+        next.paymentMethod = requestedPaymentMethod;
       }
-      next.paymentMethod = action.paymentMethod;
     }
     if (next.paymentMethod === 'cash') {
       const choice = cashChangeChoiceFromText(
@@ -483,26 +545,30 @@ export async function runFoodserviceAction(
           (snapshot.cashChangeNeeded === true && snapshot.cashChangeForCents === null)
         ),
       );
-      if ((action.cashChangeNeeded !== undefined || action.cashChangeForCents !== undefined) && choice === null) {
-        return { ok: false, error: { code: 'cash_change_requires_explicit_user_choice' } };
-      }
       if (choice !== null) {
-        if (
+        if ((action.cashChangeNeeded !== undefined || action.cashChangeForCents !== undefined) && (
           (action.cashChangeNeeded !== undefined && action.cashChangeNeeded !== choice.needed) ||
           (action.cashChangeForCents !== undefined && action.cashChangeForCents !== choice.amountCents)
-        ) {
-          return { ok: false, error: { code: 'cash_change_choice_mismatch' } };
-        }
+        )) checkoutDataError = { code: 'cash_change_choice_mismatch' };
         next.cashChangeNeeded = choice.needed;
         next.cashChangeForCents = choice.amountCents;
+      } else if ((action.cashChangeNeeded !== undefined || action.cashChangeForCents !== undefined) && !(
+        action.cashChangeNeeded === snapshot.cashChangeNeeded &&
+        action.cashChangeForCents === snapshot.cashChangeForCents
+      )) {
+        checkoutDataError = { code: 'cash_change_requires_explicit_user_choice' };
       }
     } else {
       next.cashChangeNeeded = null;
       next.cashChangeForCents = null;
     }
-    next.state = isCheckoutReady(next) ? 'awaiting_confirmation' : 'collecting_checkout';
+    next.state = addressError !== null
+      ? 'collecting_checkout'
+      : isCheckoutReady(next) ? 'awaiting_confirmation' : 'collecting_checkout';
     if (next.state === 'awaiting_confirmation') next.confirmationToken ||= createConfirmationToken();
     const saved = await persistAthosSnapshot(deps, { ...next, updatedAt: new Date().toISOString() });
+    if (addressError !== null) return { ok: false, error: addressError };
+    if (checkoutDataError !== null) return { ok: false, error: checkoutDataError };
     return { ok: true, data: snapshotData(saved) };
   }
   const orderTotalCents = computeTotalCents(snapshot.cartItems)
@@ -564,10 +630,41 @@ export async function runFoodserviceAction(
   } as FoodserviceActionResult;
 }
 
+/** Persist structured facts from the latest inbound before the model chooses tools. */
+export async function captureExplicitCheckoutFactsFromInbound(
+  deps: RuntimeWiringDeps,
+  inboundText: string,
+  previousAssistantText = '',
+): Promise<boolean> {
+  const snapshot = await loadAthosSnapshotFromMetadata(deps);
+  if (snapshot.cartItems.length === 0 || snapshot.state === 'completed' || snapshot.state === 'crm_recorded') return false;
+
+  const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
+  const requestedFulfillment = fulfillmentFromText(inboundText);
+  const currentDraft = snapshot.deliveryAddressDraft
+    ?? parseDeliveryAddressDraft(snapshot.deliveryAddress ?? '', operation?.service_areas ?? []);
+  const containsAddress = (requestedFulfillment === 'delivery' || snapshot.fulfillment === 'delivery')
+    && isAddressCorrectionInput(inboundText, operation?.service_areas ?? [], currentDraft);
+  const payment = paymentMethodFromText(inboundText);
+  const previousTurnAskedAboutChange = /\btroco\b/i.test(previousAssistantText);
+  const changeChoice = (snapshot.paymentMethod === 'cash' || payment === 'cash')
+    ? cashChangeChoiceFromText(inboundText, previousAssistantText, previousTurnAskedAboutChange)
+    : null;
+  if (requestedFulfillment === null && !containsAddress && payment === null && changeChoice === null) return false;
+
+  await runFoodserviceAction(deps, { action: 'set_checkout' }, inboundText, previousAssistantText);
+  return true;
+}
+
 function snapshotData(snapshot: AthosOrderSnapshot): Record<string, unknown> {
   const missingFields: string[] = [];
   if (snapshot.fulfillment === null) missingFields.push('fulfillment');
-  if (snapshot.fulfillment === 'delivery' && !snapshot.deliveryAddress) missingFields.push('delivery_address');
+  if (snapshot.fulfillment === 'delivery') {
+    const draft = snapshot.deliveryAddressDraft;
+    if (!(draft?.street ?? snapshot.deliveryAddress)) missingFields.push('delivery_street');
+    if (!(snapshot.deliveryNeighborhood ?? draft?.neighborhood)) missingFields.push('delivery_neighborhood');
+    if (!(snapshot.deliveryCity ?? draft?.city)) missingFields.push('delivery_city');
+  }
   if (snapshot.paymentMethod === null) missingFields.push('payment_method');
   if (snapshot.paymentMethod === 'cash') {
     if (snapshot.cashChangeNeeded === null) missingFields.push('cash_change_choice');
@@ -581,6 +678,9 @@ function snapshotData(snapshot: AthosOrderSnapshot): Record<string, unknown> {
     subtotal_cents: computeTotalCents(snapshot.cartItems),
     fulfillment: snapshot.fulfillment,
     delivery_address: snapshot.deliveryAddress,
+    delivery_address_parts: snapshot.deliveryAddressDraft ?? null,
+    delivery_city: snapshot.deliveryCity ?? snapshot.deliveryAddressDraft?.city ?? null,
+    delivery_neighborhood: snapshot.deliveryNeighborhood ?? snapshot.deliveryAddressDraft?.neighborhood ?? null,
     delivery_fee_cents: snapshot.deliveryFeeCents,
     payment_method: snapshot.paymentMethod,
     cash_change_needed: snapshot.cashChangeNeeded,
@@ -897,27 +997,42 @@ async function progressCheckout(
     return outcome(next, 'Você prefere receber por entrega ou retirar no local?', 'foodservice_fulfillment_required');
   }
 
-  if (next.fulfillment === 'delivery' && next.deliveryAddress === null) {
-    if (requestedFulfillment === null && isLikelyDeliveryAddress(inboundText)) {
-      const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
-      const address = validateAndQuoteAddress(inboundText, next.cartItems, operation, deps.now);
-      if (address.kind === 'blocked') {
-        await persistAthosSnapshot(deps, next);
-        return outcome(next, 'Esse bairro não está na nossa área de entrega. Você prefere retirar no local?', 'delivery_area_blocked');
-      }
-      if (address.kind === 'invalid') {
-        await persistAthosSnapshot(deps, next);
-        return outcome(next, 'Não consegui validar a região. Me envie o endereço completo com bairro e cidade, por favor.', 'delivery_location_incomplete');
-      }
-      next.deliveryAddress = inboundText.trim();
-      next.deliveryCity = address.city;
-      next.deliveryNeighborhood = address.neighborhood;
-      next.deliveryFeeCents = address.feeCents;
-    } else {
+  if (next.fulfillment === 'delivery' && (
+    !next.deliveryAddress || !next.deliveryCity || !next.deliveryNeighborhood || next.deliveryFeeCents === null
+  )) {
+    const operation = await loadFoodserviceOperationSettings(deps.pool, deps.organizationId);
+    let draft = next.deliveryAddressDraft
+      ?? parseDeliveryAddressDraft(next.deliveryAddress ?? '', operation?.service_areas ?? []);
+    if (requestedFulfillment === null && isAddressCorrectionInput(inboundText, operation?.service_areas ?? [], draft)) {
+      draft = mergeDeliveryAddressDraft(draft, inboundText, operation?.service_areas ?? []);
+    }
+    next.deliveryAddressDraft = draft;
+    next.deliveryAddress = formatDeliveryAddressDraft(draft) || null;
+    const address = validateAndQuoteAddress(draft, next.cartItems, operation, deps.now);
+    if (address.kind === 'blocked' || address.kind === 'outside_area') {
+      next.deliveryCity = null;
+      next.deliveryNeighborhood = null;
+      next.deliveryFeeCents = null;
+      await persistAthosSnapshot(deps, next);
+      return outcome(next, 'Esse endereço não está habilitado para entrega conforme a área atendida. Você prefere retirar no local ou informar outro endereço?', address.kind === 'blocked' ? 'delivery_area_blocked' : 'delivery_area_outside_service_area');
+    }
+    if (address.kind !== 'ok') {
+      next.deliveryCity = null;
+      next.deliveryNeighborhood = null;
+      next.deliveryFeeCents = null;
       next.state = 'collecting_checkout';
       await persistAthosSnapshot(deps, next);
-      return outcome(next, 'Qual é o endereço completo para entrega? Inclua bairro e cidade.', null);
+      const missing = address.kind === 'incomplete' ? address.missingFields : ['delivery_policy'];
+      const requested = missing.includes('delivery_street')
+        ? 'rua e número'
+        : missing.includes('delivery_neighborhood')
+          ? 'bairro'
+          : 'cidade';
+      return outcome(next, `Anotei as informações do endereço. Para validar a entrega, me informe apenas ${requested}.`, address.kind === 'incomplete' ? 'delivery_location_incomplete' : 'delivery_policy_unavailable');
     }
+    next.deliveryCity = address.city;
+    next.deliveryNeighborhood = address.neighborhood;
+    next.deliveryFeeCents = address.feeCents;
   }
 
   if (next.paymentMethod === null) {
@@ -1033,22 +1148,32 @@ function cashChangeAmountFromText(text: string): number | null {
   return Number.isSafeInteger(cents) && cents > 0 && cents <= 100_000_000 ? cents : null;
 }
 
+type DeliveryAddressValidation =
+  | { kind: 'ok'; city: string; neighborhood: string; feeCents: number }
+  | { kind: 'blocked' }
+  | { kind: 'outside_area' }
+  | { kind: 'incomplete'; missingFields: string[] }
+  | { kind: 'policy_unavailable' };
+
 function validateAndQuoteAddress(
-  address: string,
+  draft: AthosDeliveryAddressDraft,
   items: ReadonlyArray<AthosCartItem>,
   operation: Awaited<ReturnType<typeof loadFoodserviceOperationSettings>>,
   now?: Date,
-): { kind: 'ok'; city: string; neighborhood: string; feeCents: number } | { kind: 'blocked' } | { kind: 'invalid' } {
-  const normalizedAddress = normalizeAddress(address);
-  if (operation?.delivery_enabled !== true || !operation.delivery_policy) return { kind: 'invalid' };
-  const city = operation.service_areas.find((area) => normalizedAddress.includes(normalizeAddress(area)));
-  if (!city) return { kind: 'invalid' };
-  const blocked = operation.delivery_policy.blocked_neighborhoods.find((area) =>
-    normalizedAddress.includes(normalizeAddress(area)),
-  );
-  if (blocked) return { kind: 'blocked' };
-  const neighborhood = extractNeighborhood(address, city);
-  if (!neighborhood) return { kind: 'invalid' };
+): DeliveryAddressValidation {
+  if (operation?.delivery_enabled !== true || !operation.delivery_policy) return { kind: 'policy_unavailable' };
+  const missingFields = [
+    ...(!draft.street ? ['delivery_street'] : []),
+    ...(!draft.neighborhood ? ['delivery_neighborhood'] : []),
+    ...(!draft.city ? ['delivery_city'] : []),
+  ];
+  if (missingFields.length > 0) return { kind: 'incomplete', missingFields };
+  const cityIsServed = operation.service_areas.some((area) => normalizeAddress(area) === normalizeAddress(draft.city!));
+  if (!cityIsServed) return { kind: 'outside_area' };
+  // The tenant's configured area is authoritative for eligibility, while the
+  // customer spelling is retained for the order, CRM and response.
+  const city = draft.city!;
+  const neighborhood = draft.neighborhood!;
   const quote = quoteDelivery({
     policy: operation.delivery_policy,
     serviceAreas: operation.service_areas,
@@ -1057,26 +1182,108 @@ function validateAndQuoteAddress(
     neighborhood,
     at: now ?? new Date(),
   });
-  if (!quote.eligible) return { kind: quote.reason === 'blocked_neighborhood' ? 'blocked' : 'invalid' };
+  if (!quote.eligible) return { kind: quote.reason === 'blocked_neighborhood' ? 'blocked' : 'incomplete', missingFields: ['delivery_neighborhood'] };
   return { kind: 'ok', city, neighborhood, feeCents: quote.fee_cents };
 }
 
-function extractNeighborhood(address: string, city: string): string | null {
-  const explicit = address.match(/\bbairro\s+([^,;\n]+)/i)?.[1]?.trim();
-  if (explicit) return explicit;
-  const parts = address.split(/[,;\n]/).map((part) => part.trim()).filter(Boolean);
-  const cityIndex = parts.findIndex((part) => normalizeAddress(part).includes(normalizeAddress(city)));
-  if (cityIndex > 0) return parts[cityIndex - 1] ?? null;
-  return null;
+function mergeDeliveryAddressDraft(
+  previous: AthosDeliveryAddressDraft,
+  incoming: string,
+  serviceAreas: readonly string[],
+): AthosDeliveryAddressDraft {
+  const parsed = parseDeliveryAddressDraft(incoming, serviceAreas);
+  return {
+    street: parsed.street ?? previous.street,
+    neighborhood: parsed.neighborhood ?? previous.neighborhood,
+    city: parsed.city ?? previous.city,
+    additionalDetails: [...new Set([...previous.additionalDetails, ...parsed.additionalDetails])],
+  };
+}
+
+function parseDeliveryAddressDraft(value: string, serviceAreas: readonly string[]): AthosDeliveryAddressDraft {
+  const empty: AthosDeliveryAddressDraft = { street: null, neighborhood: null, city: null, additionalDetails: [] };
+  const trimmed = value.trim();
+  if (!trimmed) return empty;
+
+  const configuredCity = serviceAreas.find((area) => normalizeAddress(trimmed).includes(normalizeAddress(area)));
+  const explicitCity = trimmed.match(/\b(?:em|cidade(?:\s+de)?|munic[ií]pio(?:\s+de)?)\s+([\p{L}][\p{L}\s'-]{1,50})\s*[,.;]?\s*$/iu)?.[1]?.trim();
+  // Preserve the spelling supplied by the customer when it matches a configured
+  // area after accent normalization. The stored area may use a different accent.
+  const city = explicitCity ?? configuredCity ?? null;
+  let withoutCity = trimmed;
+  if (city) {
+    const escapedCity = city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    withoutCity = withoutCity.replace(new RegExp(`(?:^|[,;]?\\s+(?:em\\s+)?${escapedCity})\\s*[,.]?\\s*$`, 'iu'), '').trim();
+  }
+
+  const explicitNeighborhood = withoutCity.match(/\bbairro\b(?:\s*(?:[=:]\s*|(?:é|e)\s+))?(?:o\s+|a\s+|do\s+|da\s+)?([^,;\n]+)\s*$/iu)?.[1]?.trim().replace(/[.,;]+$/u, '');
+  const segments = withoutCity.split(/[,;\n]+/u).map((part) => part.trim()).filter(Boolean);
+  const isComplement = (part: string) => /\b(?:ap(?:to)?\.?|apartamento|bloco|casa|fundos|andar|sala|complemento|refer[eê]ncia)\b/i.test(part);
+  const isStreet = (part: string) => /\b(?:rua|avenida|av\.?|travessa|alameda|estrada|rodovia|pra[cç]a|largo)\b/i.test(part);
+  const streetIndexes = segments.map((part, index) => isStreet(part) ? index : -1).filter((index) => index >= 0);
+  const streetParts: string[] = [];
+  const details: string[] = [];
+  const lastStreetIndex = streetIndexes.at(-1) ?? -1;
+  for (let index = 0; index < segments.length; index += 1) {
+    const part = segments[index]!;
+    if (/\bbairro\b/i.test(part) || explicitNeighborhood && part === explicitNeighborhood) continue;
+    if (isStreet(part) || (lastStreetIndex >= 0 && index > lastStreetIndex && /^\d+[\w/-]*$/u.test(part))) {
+      streetParts.push(part);
+      continue;
+    }
+    if (isComplement(part)) {
+      details.push(part);
+      continue;
+    }
+  }
+
+  let neighborhood = explicitNeighborhood ?? null;
+  if (!neighborhood) {
+    const beforeCity = segments.filter((part) => !isStreet(part) && !isComplement(part) && !/^\d+[\w/-]*$/u.test(part));
+    if (beforeCity.length > 0 && (city !== null || streetParts.length > 0)) {
+      const candidate = beforeCity.at(-1)?.trim();
+      if (candidate && !/\b(?:desculpe|corrigindo|correcao)\b/i.test(candidate)) neighborhood = candidate;
+    } else if (streetParts.length === 0 && !isComplement(trimmed) && !/\d/u.test(trimmed)) {
+      neighborhood = trimmed.replace(/^(?:desculpe[,!]?\s+|corrigindo[,!]?\s+)/i, '').trim() || null;
+    }
+  }
+
+  return {
+    street: streetParts.length > 0 ? streetParts.join(', ') : null,
+    neighborhood,
+    city,
+    additionalDetails: details,
+  };
+}
+
+function formatDeliveryAddressDraft(draft: AthosDeliveryAddressDraft): string {
+  return [
+    draft.street,
+    ...draft.additionalDetails,
+    draft.neighborhood ? `Bairro ${draft.neighborhood}` : null,
+    draft.city,
+  ].filter((part): part is string => Boolean(part?.trim())).join(', ');
+}
+
+function isAddressCorrectionInput(
+  value: string,
+  serviceAreas: readonly string[],
+  current: AthosDeliveryAddressDraft,
+): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const hasAddressMarker = /\b(?:bairro|rua|avenida|av\.?|travessa|alameda|estrada|rodovia|pra[cç]a|largo|cidade|munic[ií]pio|endere[cç]o)\b/i.test(trimmed);
+  const matchesConfiguredArea = serviceAreas.some((area) => normalizeAddress(trimmed).includes(normalizeAddress(area)));
+  const hasStreetAndNumber = /\b(?:rua|avenida|av\.?|travessa|alameda|estrada|rodovia|pra[cç]a|largo)\b/i.test(trimmed) && /\d/u.test(trimmed);
+  if (hasAddressMarker || matchesConfiguredArea || hasStreetAndNumber) return true;
+  if (!current.street) return false;
+  if (paymentMethodFromText(trimmed) !== null || fulfillmentFromText(trimmed) !== null
+    || cashChangeChoiceFromText(trimmed, '', true) !== null) return false;
+  return trimmed.length <= 120 && !/\b(?:quero|pedido|pizza|refrigerante|pix|dinheiro|cart[aã]o|retirar|entrega|sim|n[aã]o|ok|certo|confirmo|confirmar|obrigad[oa]|troco|pagar|pagamento|preciso|por favor|boa noite|bom dia|boa tarde|ol[aá])\b/i.test(trimmed);
 }
 
 function normalizeAddress(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-function isLikelyDeliveryAddress(value: string): boolean {
-  return value.trim().length >= 12 &&
-    (/[0-9]/.test(value) || /\b(?:rua|avenida|av\.?|travessa|bairro|jacare[ií])\b/i.test(value));
 }
 
 function isCheckoutReady(snapshot: AthosOrderSnapshot): boolean {

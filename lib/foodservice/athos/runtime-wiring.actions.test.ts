@@ -48,7 +48,11 @@ vi.mock('./runtime-repository', () => ({
   loadFoodserviceOperationSettings: vi.fn(async () => fixture.operation),
 }));
 
-import { handleFoodserviceOrderTurn, runFoodserviceAction } from './runtime-wiring';
+import {
+  captureExplicitCheckoutFactsFromInbound,
+  handleFoodserviceOrderTurn,
+  runFoodserviceAction,
+} from './runtime-wiring';
 
 const baseCatalog = fixture.catalog;
 const deps = {
@@ -93,8 +97,208 @@ describe('Sarah foodservice structured actions', () => {
 
     const added = await runFoodserviceAction(deps, {
       action: 'add_item', productId: '2e3e4760-467e-4b01-85d3-0b40ffb6cd2c', quantity: 1,
-    }, 'Quero uma Portuguesa Grande');
-    expect(added).toMatchObject({ ok: true, data: { cart_items: [{ unitPriceCents: 11490 }] } });
+    }, 'Quero uma Portuguesa Grande para entrega');
+    expect(added).toMatchObject({
+      ok: true,
+      data: { cart_items: [{ unitPriceCents: 11490 }], fulfillment: 'delivery' },
+    });
+  });
+
+  it('searches food preferences across categories without assuming a product category', async () => {
+    const template = fixture.catalog.products[0]!;
+    fixture.catalog = {
+      ...fixture.catalog,
+      categories: [
+        { id: 'pizza', name: 'Pizzas', slug: 'pizzas', description: null },
+        { id: 'filé', name: 'Filé Mignon', slug: 'file-mignon', description: null },
+      ],
+      products: [
+        { ...template, id: 'pizza-queijos', categoryId: 'pizza', name: 'Pizza Quatro Queijos', priceCents: 11490 },
+        { ...template, id: 'file-queijos', categoryId: 'filé', name: 'Filé Mignon Quatro Queijos', priceCents: 22390 },
+        { ...template, id: 'pizza-portuguesa', categoryId: 'pizza', name: 'Pizza Portuguesa', priceCents: 9490 },
+      ],
+    };
+
+    const result = await runFoodserviceAction(deps, { action: 'recommend_products', query: 'queijo' });
+
+    expect(result).toMatchObject({ ok: true, data: { total: 2 } });
+    expect(result.ok && result.data.products).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'pizza-queijos', category: 'Pizzas' }),
+      expect.objectContaining({ id: 'file-queijos', category: 'Filé Mignon' }),
+    ]));
+  });
+
+  it('accumulates address parts, replaces a corrected neighborhood, and validates the real delivery policy', async () => {
+    fixture.operation = {
+      service_areas: ['jacaréi'], delivery_enabled: true, pickup_enabled: true,
+      payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+      delivery_policy: {
+        timezone: 'America/Sao_Paulo', threshold_cents: 10_000,
+        up_to_threshold_fee_cents: 1_000, weekday_before_cutoff_fee_cents: 500,
+        weekday_from_cutoff_fee_cents: 0, weekend_fee_cents: 0,
+        cutoff_local_time: '19:00', blocked_neighborhoods: ['Rio Cumprido'],
+      },
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      fulfillment: 'delivery',
+      cartItems: [
+        { externalProductId: 'pizza', productName: 'Pizza Mussarela Grande', quantity: 1, unitPriceCents: 9490, modifiers: [] },
+        { externalProductId: 'drink', productName: 'Coca-Cola 2L', quantity: 1, unitPriceCents: 1800, modifiers: [] },
+      ],
+    };
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    const street = 'Rua Evangelina, 1134, apto 32, bloco A';
+    const streetResult = await runFoodserviceAction(deps, { action: 'set_checkout', address: street }, street);
+    expect(streetResult).toMatchObject({ ok: false, error: { code: 'delivery_location_incomplete', details: { missing_fields: ['delivery_neighborhood', 'delivery_city'] } } });
+    expect(fixture.snapshot.deliveryAddressDraft).toMatchObject({ street: 'Rua Evangelina, 1134', additionalDetails: ['apto 32', 'bloco A'] });
+
+    const firstNeighborhood = await runFoodserviceAction(deps, { action: 'set_checkout', address: 'Vila Carrão' }, 'Vila Carrão');
+    expect(firstNeighborhood).toMatchObject({ ok: false, error: { code: 'delivery_location_incomplete', details: { missing_fields: ['delivery_city'] } } });
+    expect(fixture.snapshot.deliveryAddressDraft).toMatchObject({
+      street: 'Rua Evangelina, 1134', neighborhood: 'Vila Carrão', additionalDetails: ['apto 32', 'bloco A'],
+    });
+
+    await runFoodserviceAction(deps, { action: 'set_checkout', address: 'Desculpe, bairro Califórnia' }, 'Desculpe, bairro Califórnia');
+    expect(fixture.snapshot.deliveryAddressDraft?.neighborhood).toBe('Califórnia');
+
+    const validated = await runFoodserviceAction(
+      { ...deps, now: new Date('2026-12-12T11:19:00.000Z') },
+      { action: 'set_checkout', address: 'Meu bairro é Califórnia, em Jacareí.' },
+      'Meu bairro é Califórnia, em Jacareí.',
+    );
+    expect(validated).toMatchObject({ ok: true, data: { delivery_fee_cents: 0, delivery_city: 'Jacareí', delivery_neighborhood: 'Califórnia' } });
+    expect(fixture.snapshot.deliveryAddress).toBe('Rua Evangelina, 1134, apto 32, bloco A, Bairro Califórnia, Jacareí');
+
+    const blocked = await runFoodserviceAction(deps, {
+      action: 'set_checkout',
+      address: 'Rua Evangelina, 1134, apto 32, bloco A, bairro Rio Cumprido em Jacareí',
+    }, 'Rua Evangelina, 1134, apto 32, bloco A, bairro Rio Cumprido em Jacareí');
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'delivery_area_blocked' } });
+    expect(fixture.snapshot.deliveryCity).toBeNull();
+    fixture.persist.mockImplementation(async (_deps, snapshot) => snapshot);
+  });
+
+  it('persists explicit checkout facts from each inbound even when the model omits tool fields', async () => {
+    fixture.operation = {
+      service_areas: ['Jacareí'], delivery_enabled: true, pickup_enabled: true,
+      payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+      delivery_policy: {
+        timezone: 'America/Sao_Paulo', threshold_cents: 10_000,
+        up_to_threshold_fee_cents: 1_000, weekday_before_cutoff_fee_cents: 500,
+        weekday_from_cutoff_fee_cents: 0, weekend_fee_cents: 0,
+        cutoff_local_time: '19:00', blocked_neighborhoods: ['Rio Cumprido'],
+      },
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      cartItems: [{
+        externalProductId: 'pizza', productName: 'Pizza Portuguesa Grande', quantity: 1,
+        unitPriceCents: 11490, modifiers: [],
+      }],
+    };
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    const delivery = await runFoodserviceAction(deps, { action: 'set_checkout' },
+      'Quero entrega');
+    expect(delivery).toMatchObject({ ok: true, data: { fulfillment: 'delivery', checkout_ready: false } });
+
+    const street = await runFoodserviceAction(deps, { action: 'set_checkout', paymentMethod: 'pix' },
+      'Rua Evangelina, 1134, apto 32, bloco A');
+    expect(street).toMatchObject({
+      ok: false,
+      error: { code: 'delivery_location_incomplete', details: { missing_fields: ['delivery_neighborhood', 'delivery_city'] } },
+    });
+    expect(fixture.snapshot.deliveryAddressDraft).toMatchObject({
+      street: 'Rua Evangelina, 1134', additionalDetails: ['apto 32', 'bloco A'],
+    });
+
+    await runFoodserviceAction(deps, { action: 'set_checkout' }, 'Vila Carrão');
+    await runFoodserviceAction(deps, { action: 'set_checkout' }, 'Desculpe, bairro Califórnia');
+    const validAddress = await runFoodserviceAction(deps, { action: 'set_checkout' },
+      'Meu bairro é Califórnia, em Jacareí');
+    expect(validAddress).toMatchObject({
+      ok: true,
+      data: { fulfillment: 'delivery', delivery_city: 'Jacareí', delivery_neighborhood: 'Califórnia', delivery_fee_cents: 0 },
+    });
+
+    const cash = await runFoodserviceAction(deps, { action: 'set_checkout' }, 'Vou pagar em dinheiro');
+    expect(cash).toMatchObject({ ok: true, data: { payment_method: 'cash', checkout_ready: false } });
+    const change = await runFoodserviceAction(deps, {
+      action: 'set_checkout', paymentMethod: 'cash', cashChangeNeeded: true, cashChangeForCents: 20000,
+    },
+      'Preciso de troco para R$ 200', 'Você precisa de troco? Se sim, para qual valor?');
+    expect(change).toMatchObject({ ok: true, data: { cash_change_needed: true, cash_change_for_cents: 20000, checkout_ready: true } });
+
+    const confirmationTurnReassertion = await runFoodserviceAction(deps, {
+      action: 'set_checkout', fulfillment: 'delivery', paymentMethod: 'cash',
+      cashChangeNeeded: true, cashChangeForCents: 20000,
+    }, 'Confirmo o pedido', 'Confirma o pedido?');
+    expect(confirmationTurnReassertion).toMatchObject({
+      ok: true,
+      data: {
+        cash_change_needed: true, cash_change_for_cents: 20000,
+        delivery_fee_cents: 0, delivery_city: 'Jacareí', checkout_ready: true,
+      },
+    });
+  });
+
+  it('captures successive address, payment and change facts before model tool selection', async () => {
+    fixture.operation = {
+      service_areas: ['Jacareí'], delivery_enabled: true, pickup_enabled: true,
+      payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+      delivery_policy: {
+        timezone: 'America/Sao_Paulo', threshold_cents: 10_000,
+        up_to_threshold_fee_cents: 1_000, weekday_before_cutoff_fee_cents: 500,
+        weekday_from_cutoff_fee_cents: 0, weekend_fee_cents: 0,
+        cutoff_local_time: '19:00', blocked_neighborhoods: ['Rio Cumprido'],
+      },
+    };
+    fixture.snapshot = {
+      ...emptyAthosOrderSnapshot(),
+      state: 'collecting_checkout',
+      fulfillment: 'delivery',
+      cartItems: [{
+        externalProductId: 'pizza', productName: 'Pizza Portuguesa Grande', quantity: 1,
+        unitPriceCents: 11490, modifiers: [],
+      }],
+    };
+    fixture.persist.mockImplementation(async (_deps, snapshot) => {
+      fixture.snapshot = snapshot as ReturnType<typeof emptyAthosOrderSnapshot>;
+      return fixture.snapshot;
+    });
+
+    await captureExplicitCheckoutFactsFromInbound(deps, 'Rua Evangelina, 1134, apto 32, bloco A');
+    expect(fixture.snapshot.deliveryAddressDraft).toMatchObject({
+      street: 'Rua Evangelina, 1134', additionalDetails: ['apto 32', 'bloco A'],
+    });
+    await captureExplicitCheckoutFactsFromInbound(deps, 'Vila Carrão');
+    await captureExplicitCheckoutFactsFromInbound(deps, 'Desculpe, bairro Califórnia');
+    await captureExplicitCheckoutFactsFromInbound(deps, 'Meu bairro é Califórnia, em Jacareí.');
+    expect(fixture.snapshot).toMatchObject({
+      deliveryCity: 'Jacareí', deliveryNeighborhood: 'Califórnia', deliveryFeeCents: 0,
+    });
+
+    await captureExplicitCheckoutFactsFromInbound(deps, 'Vou pagar em dinheiro.');
+    expect(fixture.snapshot.paymentMethod).toBe('cash');
+    await captureExplicitCheckoutFactsFromInbound(
+      deps,
+      'R$ 200',
+      'Você precisa de troco? Se sim, para qual valor?',
+    );
+    expect(fixture.snapshot).toMatchObject({
+      cashChangeNeeded: true, cashChangeForCents: 20000,
+      deliveryNeighborhood: 'Califórnia', deliveryCity: 'Jacareí',
+    });
   });
 
   it('returns an unresolved product request to the Agent Engine without automatic handoff', async () => {
@@ -490,6 +694,7 @@ describe('Sarah foodservice structured actions', () => {
     const result = await runFoodserviceAction(deps, {
       action: 'recommend_products',
       query: 'complemento para acompanhar Pizza Portuguesa',
+      excludeProductIds: ['2e3e4760-467e-4b01-85d3-0b40ffb6cd2c'],
     });
 
     expect(result).toMatchObject({
@@ -671,8 +876,10 @@ describe('Sarah foodservice structured actions', () => {
     const result = await runFoodserviceAction(deps, {
       action: 'set_checkout', paymentMethod: 'pix',
     }, 'Quero entrega');
-    expect(result).toEqual({ ok: false, error: { code: 'payment_method_requires_explicit_user_choice' } });
-    expect(fixture.persist).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, error: { code: 'payment_method_requires_explicit_user_choice' } });
+    expect(fixture.snapshot.paymentMethod).toBeNull();
+    expect(fixture.snapshot.fulfillment).toBe('delivery');
+    expect(fixture.persist).toHaveBeenCalled();
   });
 
   it('persists a payment choice only when the current customer message names it', async () => {

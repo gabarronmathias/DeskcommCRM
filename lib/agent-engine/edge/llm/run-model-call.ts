@@ -30,6 +30,7 @@ import { costCents } from "./pricing";
 import { createDefaultRegistry, type ProviderRegistry } from "./providers";
 import { buildStablePrefix, stablePrefixHash } from "./stable-prefix";
 import { prepareToolResultsForStep, type PruneToolResultsKnobs } from "../../agent/prune-tool-results";
+import { estimatePromptTokenComponents, type PromptTokenComponentEstimate } from "./prompt-token-estimates";
 
 // Call sites FORA da camada importam os tipos daqui — nunca de 'ai' direto
 // (o seam é a única porta). `tool` idem: é como o agente define ToolSet sem
@@ -103,6 +104,8 @@ export interface RunModelCallInput {
   maxSteps?: number;
   /** Podar resultados grandes de ferramentas antigas enquanto o loop ainda está rodando. */
   toolResultPruning?: PruneToolResultsKnobs;
+  /** Opt-in do harness: grava estimativas por componente, nunca o conteúdo do prompt. */
+  measurePromptTokenComponents?: boolean;
   /**
    * Override de provider/credencial vindo da versão PUBLICADA do agente (Fase
    * 2B) — resolvido no seam, nunca no call site. Sem ele, config da org.
@@ -338,6 +341,8 @@ export async function runModelCall(
     });
     const requestStartedAt = Date.now();
     let stepStartedAt = requestStartedAt;
+    let currentStep = 0;
+    let stepComponents: PromptTokenComponentEstimate | null = null;
     const generated = await generateText({
       model: callFactory(apiKey, callModel, baseUrl),
       system: prefix.system,
@@ -349,14 +354,31 @@ export async function runModelCall(
           ? [stopAfterSuccessfulTool(input.stopAfterSuccessfulTools)]
           : []),
       ],
-      ...(input.toolResultPruning !== undefined
-        ? {
-            prepareStep: ({ stepNumber, messages }) =>
-              stepNumber === 0
-                ? undefined
-                : { messages: prepareToolResultsForStep(messages, stepNumber, input.toolResultPruning!) },
-          }
-        : {}),
+      prepareStep: ({ stepNumber, messages }) => {
+        currentStep = stepNumber + 1;
+        const nextMessages =
+          stepNumber === 0 || input.toolResultPruning === undefined
+            ? messages
+            : prepareToolResultsForStep(messages, stepNumber, input.toolResultPruning);
+        stepComponents = input.measurePromptTokenComponents
+          ? estimatePromptTokenComponents({
+              system: prefix.system ?? "",
+              tools: prefix.tools,
+              messages: nextMessages,
+            })
+          : null;
+        if (stepComponents !== null) {
+          deps.log?.info("llm: estimativa de tokens por componente", {
+            ...toolFields,
+            purpose,
+            model: effectiveModel,
+            model_step: currentStep,
+            tokenizer: "gpt-tokenizer estimate",
+            ...stepComponents,
+          });
+        }
+        return nextMessages === messages ? undefined : { messages: nextMessages };
+      },
       temperature,
       topP,
       topK,
@@ -377,11 +399,13 @@ export async function runModelCall(
         const now = Date.now();
         deps.log?.info("sarah latency: model step completed", {
           ...toolFields, provider: callConfig.provider, model: callModel, purpose,
+          model_step: currentStep,
           step_duration_ms: now - stepStartedAt, finish_reason: finishReason,
           input_tokens: stepUsage.inputTokens ?? 0,
           output_tokens: stepUsage.outputTokens ?? 0,
           cache_read_tokens: stepUsage.inputTokenDetails.cacheReadTokens ?? 0,
           cache_write_tokens: stepUsage.inputTokenDetails.cacheWriteTokens ?? 0,
+          ...(stepComponents ?? {}),
         });
         stepStartedAt = now;
       },

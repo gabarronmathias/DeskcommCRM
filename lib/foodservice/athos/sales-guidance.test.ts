@@ -20,6 +20,8 @@ describe('Sarah consultative foodservice guidance', () => {
     expect(CHOPPERIA_SALES_GUIDANCE).toContain('Use nomes e preços exatos');
     expect(CHOPPERIA_SALES_GUIDANCE).toContain('não use perguntas genéricas de upsell');
     expect(CHOPPERIA_SALES_GUIDANCE).toContain('Ofereça no máximo uma alternativa real');
+    expect(CHOPPERIA_SALES_GUIDANCE).toContain('não como escolha automática de categoria');
+    expect(CHOPPERIA_SALES_GUIDANCE).toContain('avalie os resultados e categorias correspondentes');
     expect(CHOPPERIA_SALES_GUIDANCE).toContain('acrescente exatamente o produto escolhido');
   });
 

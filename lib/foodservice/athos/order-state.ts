@@ -65,12 +65,21 @@ export interface AthosOrderSnapshot {
   lastError: string | null;
   fulfillment: 'delivery' | 'pickup' | null;
   deliveryAddress: string | null;
+  /** Componentes informados em turnos sucessivos, ainda não aceitos pela política. */
+  deliveryAddressDraft?: AthosDeliveryAddressDraft | null;
   deliveryCity: string | null;
   deliveryNeighborhood: string | null;
   deliveryFeeCents: number | null;
   paymentMethod: string | null;
   cashChangeNeeded: boolean | null;
   cashChangeForCents: number | null;
+}
+
+export interface AthosDeliveryAddressDraft {
+  street: string | null;
+  neighborhood: string | null;
+  city: string | null;
+  additionalDetails: string[];
 }
 
 export interface AthosCartItem {
@@ -96,6 +105,7 @@ export function emptyAthosOrderSnapshot(): AthosOrderSnapshot {
     lastError: null,
     fulfillment: null,
     deliveryAddress: null,
+    deliveryAddressDraft: null,
     deliveryCity: null,
     deliveryNeighborhood: null,
     deliveryFeeCents: null,

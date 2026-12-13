@@ -138,7 +138,25 @@ interface MockPoolOptions {
   enabledTenantSlug?: string;
   contactSourceMetadata?: Record<string, unknown>;
   orderProvider?: string | null;
+  operationSettings?: Record<string, unknown> | null;
 }
+
+const CHOPPERIA_OPERATION_SETTINGS: Record<string, unknown> = {
+  service_areas: ['jacaréi'],
+  delivery_enabled: true,
+  pickup_enabled: true,
+  delivery_policy: {
+    timezone: 'America/Sao_Paulo',
+    threshold_cents: 10_000,
+    up_to_threshold_fee_cents: 1_000,
+    weekday_before_cutoff_fee_cents: 500,
+    weekday_from_cutoff_fee_cents: 0,
+    weekend_fee_cents: 0,
+    cutoff_local_time: '19:00',
+    blocked_neighborhoods: [],
+  },
+  payment_methods: ['pix', 'cash', 'credit_card', 'debit_card'],
+};
 
 function makeMockPool(options: MockPoolOptions = {}): pg.Pool {
   const contacts = new MockTable();
@@ -164,6 +182,9 @@ function makeMockPool(options: MockPoolOptions = {}): pg.Pool {
       const trimmed = sql.trim().toLowerCase();
       if (trimmed === 'begin' || trimmed === 'commit' || trimmed === 'rollback' || trimmed.includes('pg_advisory_xact_lock')) {
         return { rows: [], rowCount: 0 };
+      }
+      if (trimmed.startsWith("select settings->'foodservice'->'operation' as operation")) {
+        return { rows: [{ operation: options.operationSettings ?? null }], rowCount: 1 };
       }
       if (trimmed.includes("settings->>'order_provider'")) {
         return { rows: [{ order_provider: options.orderProvider ?? null }], rowCount: 1 };
@@ -574,7 +595,7 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
   });
 
   it('Chopperia: "Quero uma Tropical Grande para entrega" cria carrinho e pede endereço sem criar pedido', async () => {
-    const pool = makeMockPool();
+    const pool = makeMockPool({ operationSettings: CHOPPERIA_OPERATION_SETTINGS });
     const out = await handleFoodserviceOrderTurn(
       {
         pool,
@@ -595,14 +616,13 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
     })]);
     expect(out.fulfillment).toBe('delivery');
     expect(out.state).toBe('collecting_checkout');
-    expect(out.responseText).toContain('endereço completo para entrega');
-    expect(out.responseText).toContain('bairro e cidade');
+    expect(out.responseText).toContain('rua e número');
     expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into orders/i), expect.anything());
     expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into food_order_items/i), expect.anything());
   });
 
   it('confirmation guard: confirmação antes do checkout completo não cria pedido', async () => {
-    const pool = makeMockPool();
+    const pool = makeMockPool({ operationSettings: CHOPPERIA_OPERATION_SETTINGS });
     const deps = {
       pool,
       organizationId: baseDeps.organizationId,
@@ -614,7 +634,7 @@ describe('athos-bridge-handler-integration (briefing recovery)', () => {
     const earlyConfirmation = await handleFoodserviceOrderTurn(deps, 'confirmo');
 
     expect(earlyConfirmation.state).toBe('collecting_checkout');
-    expect(earlyConfirmation.responseText).toContain('endereço completo para entrega');
+    expect(earlyConfirmation.responseText).toContain('rua e número');
     expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into orders/i), expect.anything());
     expect(pool.query).not.toHaveBeenCalledWith(expect.stringMatching(/insert into food_order_items/i), expect.anything());
   });
