@@ -68,7 +68,7 @@ export function searchFoodCatalogProducts(args: {
       // only for an exact-ish short phrase; with natural language, score the
       // meaningful terms that actually describe the requested product.
       const tokensInName = meaningfulQueryTokens.length > 0
-        && (meaningfulQueryTokens.length <= 2
+        && (meaningfulQueryTokens.length <= 3
           ? tokensMatch(meaningfulQueryTokens, nameTokens)
           : meaningfulQueryTokens.some((token) => tokenMatches(token, nameTokens)));
       const descriptionMatch = meaningfulQueryTokens.some((token) => tokenMatches(token, descriptionTokens));
@@ -94,6 +94,8 @@ const CATALOG_QUERY_STOP_WORDS = new Set([
   'a', 'as', 'o', 'os', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
   'em', 'no', 'na', 'nos', 'nas', 'por', 'para', 'com', 'sem', 'e', 'ou', 'que',
   'qual', 'quais', 'tem', 'voces', 'somos', 'opcao', 'opcoes', 'sabor', 'sabores',
+  'quero', 'queria', 'gostaria', 'pizza', 'pizzas', 'adicione', 'adiciona', 'adicionar',
+  'coloque', 'coloca', 'colocar', 'inclua', 'inclui', 'incluir', 'me', 'entrega', 'retirada',
 ]);
 
 // "Refrigerante" é uma forma comum de pedir itens da categoria "Bebidas".

@@ -11,7 +11,7 @@
  *      `lead_checkpoints` (compromissos/objeções/next_action + rolling summary) +
  *      `lead_state` (estágio do funil — F2-10) + últimas N mensagens via
  *      get_lead_context (F2-08);
- *   2. o modelo decide tools livremente: `get_lead_context` (releitura),
+ *   2. o modelo decide tools livremente com o contexto já carregado na abertura;
  *      `send_message` — enviar é SEMPRE tool call (CLAUDE.md princípio 2); texto
  *      direto do modelo NUNCA vira mensagem (é descartado) — e `update_lead_state`
  *      (F2-10): o modelo MARCA avanços; a máquina de estados no código valida e o
@@ -33,7 +33,7 @@ import { auxModelArgs, type AuxModelArgs } from './aux-model-args';
 import type { ChannelAdapter, ChannelSendResult } from '../channel-adapter';
 
 import { withFields, type Logger } from '../obs/logger';
-import { getLeadContext, type LeadContext, type LeadContextResult } from '../edge/crm/get-lead-context';
+import { getLeadContext, type LeadContext } from '../edge/crm/get-lead-context';
 import { citationsFromHits, searchKnowledge } from './search-knowledge';
 import type { CrmEdgeConfig } from '../edge/crm/mcp-client';
 import { WahaChannelAdapter } from '../edge/channel/waha-adapter';
@@ -66,7 +66,8 @@ import {
   shouldDeferHandoffForIncompleteDeliveryAddress,
 } from './human-handoff';
 import { maybeCompact, renderCompactedSummary, trimTranscriptToBudget, type CompactionKnobs } from './compaction';
-import { pruneToolResults, type PruneToolResultsKnobs } from './prune-tool-results';
+import type { PruneToolResultsKnobs } from './prune-tool-results';
+import { buildSelectiveCheckpointMessages, SELECTIVE_CHECKPOINT_SYSTEM } from './checkpoint-context';
 import {
   classifyStage,
   recordStageDivergenceCandidate,
@@ -76,10 +77,10 @@ import {
 } from './stage-classifier';
 import { loadPlaybook } from './playbook';
 import { DECLARACAO_INSTRUCTION, declaracaoDoTurnoOutputSchema, declaracaoDoTurnoSchema, promessasEmAberto, type DeclaracaoDoTurno } from './declaracao';
-import { projetarContexto, projetarRetornoDeTool, turnoProjeta, type ContextoProjetado } from './projecao';
+import { projetarContexto, projetarRetornoDeTool, turnoProjeta } from './projecao';
 import { capacidadesEntreguesAoOperador, catalogoEntregueAoOperador } from './entrega-de-capacidade';
 import { composeSystemPrompt, loadOrgMemory, renderOrgMemory } from './org-memory';
-import { matchesHandoffKeyword } from './agent-config';
+import { matchesHandoffKeyword, inboundHistoryContextKnobs } from './agent-config';
 import { resolveTurnAgent } from './resolve-turn-agent';
 import {
   hasOpenCaseForContact,
@@ -93,11 +94,11 @@ import { buildMcpTurnTools, removeMcpToolsReplacedByNative } from '../edge/crm/m
 import { cancelPendingCronsForLead } from '../cron/scheduler';
 import {
   latestInboundSignal,
+  loadMatchedSkillBodies,
   loadSkills,
   matchSkills,
   recordSkillMissCandidates,
   renderMatchedSkillBodies,
-  renderSkillIndex,
 } from './skills';
 import { readSkillReference, skillHasReferences } from './skill-references';
 import { READ_ONLY_TOOLS, wrapToolsWithBreaker, type ToolBreakerThresholds } from './tool-breaker';
@@ -145,11 +146,6 @@ import { loadAthosSnapshotFromMetadata } from '../../foodservice/athos/runtime-r
  * real sem precisar de um run. Nada volátil entra aqui, por construção.
  */
 export const AGENT_TOOL_DEFS = {
-  get_lead_context: {
-    description:
-      'Relê o contexto curado do lead nesta organização: dados do contato e as últimas mensagens da conversa.',
-    inputSchema: z.object({}),
-  },
   send_message: {
     description:
       'Envia uma resposta ao lead desta conversa. É o ÚNICO jeito de falar com o lead; texto fora desta tool nunca é enviado. Para Sarah da Chopperia, conclua a resposta ao cliente em uma chamada: o runtime bloqueia mensagens adicionais depois que uma resposta é aceita neste turno. Inclua o necessário com naturalidade na primeira mensagem; continue ferramentas operacionais sem repetir o envio.',
@@ -494,6 +490,8 @@ export interface InboundTurnKnobs {
    * do env; testes que não o exercitam o omitem sem custo.
    */
   prune?: PruneToolResultsKnobs;
+  /** Ativa estimativas de tokens por componente somente no harness de homologação. */
+  measurePromptTokenComponents?: boolean;
   /**
    * Skills situacionais (F3-09): diretório onde os near-misses de matching viram
    * candidatos ao golden set (GOLDEN_CANDIDATES_DIR). Ausente = misses NÃO gravados (o
@@ -785,7 +783,7 @@ export function buildOpeningMessage(
     ...ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
     '',
     'Responda ao lead usando a tool send_message — NUNCA escreva a resposta como texto direto',
-    '(texto fora de tool é descartado pelo runtime). Use get_lead_context se precisar reler o contexto.',
+    '(texto fora de tool é descartado pelo runtime). O contexto curado já está nesta abertura; use-o sem reler o banco.',
     // Quando o avanço do funil vira trabalho do Operador, o Conversador não
     // precisa saber que existe um funil. É a diferença entre "não fale disso" e
     // "não há disso no seu contexto" — a segunda não depende de obediência.
@@ -1025,7 +1023,7 @@ export async function runAgentTurn(
       runLog.warn('decisão do router não gravada', { error: (err instanceof Error ? err.message : String(err)).slice(0, 120) });
     }
   }
-  // Knobs por-turno: a versão publicada vence o env; sem ela, env (main.ts).
+  // A janela do agente pode apertar, nunca ampliar, o teto global do worker.
   const maxSteps = agentConfig?.maxSteps ?? deps.knobs.maxSteps;
   // Fallback de modelo das chamadas AUXILIARES (classificadores/compaction/promessa):
   // knob de env → modelo do agente PUBLICADO na tela → organizations.settings.llm.
@@ -1038,10 +1036,7 @@ export async function runAgentTurn(
   const argsAux = (configuredModel: string | undefined): AuxModelArgs =>
     auxModelArgs(configuredModel, agentConfig);
 
-  const turnContextKnobs =
-    agentConfig !== null
-      ? { historyLimit: agentConfig.historyMessageWindow, maxTokens: deps.knobs.maxContextTokens }
-      : contextKnobs;
+  const turnContextKnobs = inboundHistoryContextKnobs(agentConfig, contextKnobs);
 
   // Ritual de abertura: playbook por ponteiro + checkpoint + contexto curado.
   // Com agente publicado, o system_prompt DELE é a camada tenant (platform de
@@ -1055,18 +1050,12 @@ export async function runAgentTurn(
     loadSkills(pool, tenantId),
     loadOrgMemory(pool, tenantId),
   ]);
-  // Skills situacionais (F3-09): índice (name+description) SEMPRE residente — vai junto do
-  // system do playbook, no prefixo estável org-wide (disclosure progressivo; cacheável F2-17).
-  // O CORPO só carrega no match, no sufixo por-lead (mais abaixo). loadSkills resolve os
-  // ponteiros a cada run: trocar/rollback de skill = mover o ponteiro, sem restart.
-  const skillIndex = renderSkillIndex(skills);
-  // Fase 1 (harness): memória geral da org — prefixo estável, resolvida a cada
-  // turno como o playbook (publicar ⇒ próximo turno vale). composeSystemPrompt já
-  // encaixa playbook + memória + índice de skills no prefixo cacheável.
+  // Skills inativas não entram no prompt. Descrição e corpo só aparecem quando o sinal
+  // atual casa; o prefixo estável mantém o playbook e a memória da organização.
   const systemWithMemory = composeSystemPrompt({
     playbookPrompt: playbook.prompt,
     orgMemoryBlock: renderOrgMemory(orgMemory),
-    skillIndex,
+    skillIndex: '',
   });
   // Spec 15 §5.2: bloco das tools de caso SEMPRE residente (não invalida o prefixo
   // cacheável — mesmo espírito do índice de skills) quando a tela habilita.
@@ -1250,25 +1239,16 @@ export async function runAgentTurn(
   // Índice da memória durável do lead (F3-05) — headlines dentro do orçamento fixo,
   // injetado no SUFIXO da abertura (não invalida o prefixo cacheável F2-17). Montado
   // DEPOIS do flush (F3-07) para que as notas gravadas neste turno já entrem no índice.
-  const notesIndexBlock = homologation.active
-    ? ''
+  const notesIndex = homologation.active
+    ? { block: '', count: 0 }
     : await buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens);
-  // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
-  // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
-  // lead entrou no contexto DESTE turno.
-  {
-    const { rows: noteIdRows } = homologation.active
-      ? { rows: [] as Array<{ id: string }> }
-      : await pool.query<{ id: string }>(
-      'select id from lead_notes where organization_id = $1 and contact_id = $2 order by created_at',
-      [tenantId, leadId],
-    );
-    runLog.info('memória do lead injetada no turno', {
-      checkpoint_seq: effectivePrevious?.seq ?? null,
-      notes_count: noteIdRows.length,
-      note_ids: noteIdRows.map((r) => r.id),
-    });
-  }
+  const notesIndexBlock = notesIndex.block;
+  // A contagem sai da mesma consulta que constrói o índice. Uma segunda leitura
+  // de IDs não acrescentava contexto nem evidência, apenas latência e tráfego.
+  runLog.info('memória do lead injetada no turno', {
+    checkpoint_seq: effectivePrevious?.seq ?? null,
+    notes_count: notesIndex.count,
+  });
 
   // Seam de canal (F2-25): o envio vai SÓ pela interface ChannelAdapter — o
   // default WAHA-via-CRM envolve o sink F2-06. Instanciado por job (o pool é
@@ -1364,7 +1344,8 @@ export async function runAgentTurn(
   // request_human_handoff, feito antes do wrapToolsWithBreaker).
   const skillSignal = latestInboundSignal(effectiveContext.messages);
   const skillMatch = matchSkills(skills, skillSignal);
-  const matchedSkillsBlock = renderMatchedSkillBodies(skillMatch.matched);
+  const matchedSkills = await loadMatchedSkillBodies(pool, tenantId, skillMatch.matched);
+  const matchedSkillsBlock = renderMatchedSkillBodies(matchedSkills);
   if (deps.knobs.goldenCandidatesDir !== undefined) {
     await recordSkillMissCandidates(
       deps.knobs.goldenCandidatesDir,
@@ -1402,62 +1383,12 @@ export async function runAgentTurn(
    * projeção ficar desligada num turno que, por acidente, não recebeu ferramenta
    * nenhuma — justo o turno em que ela é gratuita.
    *
-   * Declarado ANTES de `rawTools` de propósito: o `execute` de `get_lead_context`
-   * fecha sobre ele e o lê no momento da CHAMADA, quando as ferramentas de
-   * catálogo já foram montadas (o `push` acontece bem abaixo, antes do loop do
-   * modelo). Deixá-lo declarado depois funcionaria, mas esconderia a ordem de que
-   * a correção depende.
+   * Declarado antes da montagem das tools: a projeção da abertura precisa saber quais
+   * ferramentas de catálogo realmente entraram no turno.
    */
   const mcpToolIdsDoTurno: string[] = [];
 
   const rawTools: ToolSet = {
-    get_lead_context: tool({
-      ...AGENT_TOOL_DEFS.get_lead_context,
-      execute: async (): Promise<
-        | LeadContextResult
-        // A variante PROJETADA é um tipo próprio, não um `LeadContext` disfarçado
-        // por cast: são payloads diferentes, e um `as` aqui faria o compilador
-        // parar de vigiar exatamente a fronteira que este código existe para
-        // manter. Note que `lgpd` não viaja nela — base legal e anonimização são
-        // dado de conformidade que o runtime usa nos gates, e que o modelo nunca
-        // precisou ler (no caminho não-projetado ele já ia junto; aqui para).
-        | { ok: true; context: ContextoProjetado; tokenCount: number }
-        | { ok: false; error: { code: string; message: string } }
-      > => {
-        try {
-          const releitura = await getLeadContext(
-            pool,
-            deps.crmCfg,
-            { tenantId, leadId, conversationId: input.conversationId },
-            {
-              ...turnContextKnobs,
-              historySince: homologation.active ? homologation.startedAt : null,
-              historyStartMessageId: homologation.active ? homologation.startedByMessageId : null,
-            },
-          );
-          // Sem esta linha a projeção da abertura seria decorativa: bastaria o
-          // modelo chamar esta ferramenta para receber o contexto CRU de volta,
-          // com `lead_id`, `conversation_id` e caminho de mídia. A releitura é a
-          // mesma superfície da abertura e tem de obedecer à mesma regra —
-          // proteger só a porta da frente é não ter protegido.
-          if (releitura.ok && turnoProjeta(mcpToolIdsDoTurno)) {
-            return {
-              ok: true,
-              context: projetarContexto(releitura.context),
-              tokenCount: releitura.tokenCount,
-            };
-          }
-          return releitura;
-        } catch (err) {
-          // bug de programação: ensina o modelo a encerrar E derruba o job no fim
-          noteRunError(err instanceof Error ? err : new Error(String(err)));
-          return {
-            ok: false,
-            error: { code: 'internal_error', message: 'erro interno ao ler o contexto — encerre o turno agora.' },
-          };
-        }
-      },
-    }),
     send_template: tool({
       ...AGENT_TOOL_DEFS.send_template,
       execute: async ({ template_name, language, values }) => {
@@ -2460,6 +2391,7 @@ export async function runAgentTurn(
       stopAfterSuccessfulTools: ['send_message', 'send_template'],
       maxSteps,
       toolResultPruning: deps.knobs.prune,
+      measurePromptTokenComponents: deps.knobs.measurePromptTokenComponents === true,
       ...(agentConfig !== null
         ? {
             model: agentConfig.model,
@@ -2550,16 +2482,15 @@ export async function runAgentTurn(
     throw runError;
   }
 
-  // F3-10: poda os tool results antigos da fita do run ANTES de reenviá-los no fechamento
-  // (é onde a fita inteira é re-serializada num prompt) — o conteúdo durável já foi para
-  // lead_notes pelo flush (F3-07), então o stub não perde nada recuperável. Opera SÓ no
-  // sufixo por-lead, nunca no prefixo estável (regra de cache 15).
-  const responseMessages =
-    deps.knobs.prune !== undefined
-      ? pruneToolResults(turn.result.response.messages, deps.knobs.prune)
-      : turn.result.response.messages;
-
-  // Fechamento imposto pelo runtime: 2ª chamada, mesma conversa, só o checkpoint.
+  // Fechamento imposto pelo runtime: 2ª chamada, somente a memória estruturada
+  // anterior, o diálogo recente e o texto gerado nesta chamada — sem replay de
+  // prompt comercial, schemas de ferramentas ou resultados de catálogo.
+  const checkpointMessages = buildSelectiveCheckpointMessages({
+    previous: effectivePrevious,
+    recentMessages: effectiveContext.messages,
+    currentInbound: inboundSignal,
+    agentMessages: turn.result.response.messages,
+  });
   const closing = await runModelCall(
     pool,
     deps.llmCfg,
@@ -2578,14 +2509,9 @@ export async function runAgentTurn(
             llmOverride: { provider: agentConfig.provider, credentialId: agentConfig.credentialId },
           }
         : {}),
-      system,
-      messages: [
-        // prune: o checkpoint reusa a abertura só como texto — a mídia nativa (cara) já
-        // fez seu trabalho na 1ª chamada e não precisa ir de novo.
-        ...openingTextOnly,
-        ...responseMessages,
-        { role: 'user', content: CHECKPOINT_INSTRUCTION },
-      ],
+      system: `${SELECTIVE_CHECKPOINT_SYSTEM}\n\n${CHECKPOINT_INSTRUCTION}`,
+      messages: checkpointMessages,
+      measurePromptTokenComponents: deps.knobs.measurePromptTokenComponents === true,
     },
     { registry: deps.registry, log: runLog },
   );

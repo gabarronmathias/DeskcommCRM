@@ -26,6 +26,15 @@ describe("loadEnv — vazio é ausente (contrato BYOK do README)", () => {
     expect(env.AGENT_MAX_STEPS).toBe(8); // default, não NaN de coerce('')
     expect(env.AGENT_DISPATCH_CONSUMER).toBe("engine");
     expect(env.CRM_DRAIN_IDLE_INTERVAL_MS).toBe(2_000);
+    expect(env.AGENT_PROMPT_COMPONENT_METRICS).toBe(false);
+    expect(env.PRUNE_TOOL_RESULTS_WINDOW_TURNS).toBe(2);
+  });
+
+  it('habilita estimativas de tokens por componente somente por opt-in explícito', () => {
+    expect(loadEnv({ ...REQUIRED, AGENT_PROMPT_COMPONENT_METRICS: 'true' }).AGENT_PROMPT_COMPONENT_METRICS)
+      .toBe(true);
+    expect(loadEnv({ ...REQUIRED, AGENT_PROMPT_COMPONENT_METRICS: 'false' }).AGENT_PROMPT_COMPONENT_METRICS)
+      .toBe(false);
   });
 
   it("obrigatória VAZIA = erro claro nomeando a var (fail-fast preservado)", () => {

@@ -68,6 +68,18 @@ export interface PublishedAgentConfig {
   agentCreatedBy: string | null;
 }
 
+/** A janela publicada pode restringir, mas nunca ampliar, o teto global do worker. */
+export function inboundHistoryContextKnobs(
+  agent: Pick<PublishedAgentConfig, 'historyMessageWindow' | 'historyTokenWindow'> | null,
+  fallback: { historyLimit: number; maxTokens: number },
+): { historyLimit: number; maxTokens: number } {
+  if (agent === null) return fallback;
+  return {
+    historyLimit: agent.historyMessageWindow,
+    maxTokens: Math.min(agent.historyTokenWindow, fallback.maxTokens),
+  };
+}
+
 interface Row {
   agent_id: string;
   version_id: string;

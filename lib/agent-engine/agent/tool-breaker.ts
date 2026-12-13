@@ -58,7 +58,6 @@ export interface ToolBreakerOptions {
  * update_lead_state são MUTANTES e ficam fora por construção, não por heurística.
  */
 export const READ_ONLY_TOOLS = [
-  'get_lead_context',
   'get_lead_note',
   'search_knowledge',
   'read_skill_reference',

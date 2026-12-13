@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 
-import { loadPublishedAgentConfig, loadPublishedAgentConfigById } from './agent-config';
+import { inboundHistoryContextKnobs, loadPublishedAgentConfig, loadPublishedAgentConfigById } from './agent-config';
 
 const baseRow = {
   agent_id: 'a1', version_id: 'v1', agent_name: 'Vendedor', system_prompt: 'p',
@@ -37,6 +37,24 @@ describe('loadPublishedAgentConfig — campos de RAG', () => {
   it('activeKbVersionId nulo quando o agente não tem KB ativa', async () => {
     const cfg = await loadPublishedAgentConfig(poolWith({ ...baseRow, active_kb_version_id: null }), 'org1', 'cs1');
     expect(cfg?.activeKbVersionId).toBeNull();
+  });
+});
+
+describe('inboundHistoryContextKnobs', () => {
+  it('aplica o menor orçamento entre versão publicada e limite do worker', () => {
+    expect(inboundHistoryContextKnobs(
+      { historyMessageWindow: 12, historyTokenWindow: 700 },
+      { historyLimit: 20, maxTokens: 1_000 },
+    )).toEqual({ historyLimit: 12, maxTokens: 700 });
+    expect(inboundHistoryContextKnobs(
+      { historyMessageWindow: 40, historyTokenWindow: 8_000 },
+      { historyLimit: 20, maxTokens: 1_000 },
+    )).toEqual({ historyLimit: 40, maxTokens: 1_000 });
+  });
+
+  it('mantém os limites globais quando não há agente publicado', () => {
+    const fallback = { historyLimit: 20, maxTokens: 1_000 };
+    expect(inboundHistoryContextKnobs(null, fallback)).toBe(fallback);
   });
 });
 

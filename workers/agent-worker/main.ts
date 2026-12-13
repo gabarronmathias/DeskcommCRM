@@ -374,6 +374,7 @@ export async function main(): Promise<void> {
       historyLimit: env.LEAD_CONTEXT_HISTORY_LIMIT,
       maxContextTokens: env.LEAD_CONTEXT_MAX_TOKENS,
       notesIndexMaxTokens: env.LEAD_NOTES_INDEX_MAX_TOKENS,
+      measurePromptTokenComponents: env.AGENT_PROMPT_COMPONENT_METRICS,
       maxSteps: env.AGENT_MAX_STEPS,
       queuedRetryDelayMs: env.SEND_QUEUED_RETRY_MS,
       breaker: {

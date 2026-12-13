@@ -6,11 +6,9 @@
  * conteúdo em `skill_versions` (imutável — trigger no banco veta UPDATE), ativação em
  * `skill_pointers`; trocar/rollback = mover o ponteiro, sem restart.
  *
- * Disclosure progressivo (blueprint 3.3): só o ÍNDICE (name+description) reside no prompt
- * estável org-wide (vai junto do system do playbook — prefixo cacheável F2-17). O CORPO
- * carrega SÓ quando o matcher if-then dispara no turno, e vai no SUFIXO por-lead (situacional,
- * volátil — depois do breakpoint de cache), NUNCA no prefixo estável. Situação neutra → 0
- * corpos injetados (economia de tokens por construção).
+ * Recuperação seletiva: o matcher e os metadados são lidos no início do turno; corpos e
+ * descrições de skills só são carregados quando o sinal atual casa. Skills inativas não
+ * entram no contexto do modelo. Situação neutra → nenhum corpo é lido nem injetado.
  *
  * O matcher é DETERMINÍSTICO — opera sobre sinais do contexto do turno (a última mensagem
  * inbound do lead), jamais sobre um LLM vivo: mesmo sinal ⇒ mesmo conjunto de skills. Isso
@@ -65,7 +63,8 @@ export interface LoadedSkill {
   versionId: string;
   name: string;
   description: string;
-  body: string;
+  /** Carregado somente para skills casadas no turno. */
+  body?: string;
   matcher: SkillMatcher;
   /**
    * Manifesto do pacote instalável (Fase 2 — migration 0068): lista de arquivos
@@ -168,11 +167,10 @@ export async function setSkillPointer(
 }
 
 /**
- * Resolve os ponteiros e devolve as skills ativas do run — skills de plataforma (globais)
- * + skills do tenant. Chamada no início de CADA run (sem cache de processo): ponteiro
- * movido ⇒ próximo run já vê a versão nova, sem restart. Ordem ESTÁVEL por nome (o índice
- * injetado é byte-determinístico — o prefixo de cache F2-17 depende disso). Se um tenant e
- * a plataforma têm skill de mesmo nome, a do tenant vence (override local).
+ * Resolve somente metadados/matchers das skills ativas — nunca transfere corpos inativos.
+ * Chamada no início de CADA run (sem cache de processo): ponteiro movido ⇒ próximo run já vê
+ * a versão nova, sem restart. Se um tenant e a plataforma têm skill de mesmo nome, a do
+ * tenant vence (override local).
  */
 export async function loadSkills(db: Queryable, tenantId: string): Promise<LoadedSkill[]> {
   const { rows } = await db.query<{
@@ -180,11 +178,10 @@ export async function loadSkills(db: Queryable, tenantId: string): Promise<Loade
     organization_id: string | null;
     name: string;
     description: string;
-    body: string;
     matcher: SkillMatcher;
     manifest: unknown[];
   }>(
-    `select v.id, v.organization_id, v.name, v.description, v.body, v.matcher, v.manifest
+    `select v.id, v.organization_id, v.name, v.description, v.matcher, v.manifest
      from skill_pointers p
      join skill_versions v on v.id = p.version_id
      where p.organization_id is null or p.organization_id = $1`,
@@ -198,7 +195,6 @@ export async function loadSkills(db: Queryable, tenantId: string): Promise<Loade
         versionId: r.id,
         name: r.name,
         description: r.description,
-        body: r.body,
         matcher: r.matcher,
         manifest: r.manifest ?? [],
       });
@@ -207,16 +203,31 @@ export async function loadSkills(db: Queryable, tenantId: string): Promise<Loade
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/**
- * Índice das skills (name+description) — a metade SEMPRE residente no prompt (disclosure
- * progressivo). Vai no prefixo estável org-wide (junto do system do playbook). Corpo JAMAIS
- * aqui. Vazio → '' (o call site não injeta o bloco).
- */
-export function renderSkillIndex(skills: readonly LoadedSkill[]): string {
-  if (skills.length === 0) {
-    return '';
-  }
-  return skills.map((s) => `- ${s.name}: ${s.description}`).join('\n');
+export interface LoadedSkillBody extends LoadedSkill {
+  body: string;
+}
+
+/** Lê corpos apenas para skills já casadas, preservando o escopo global + tenant. */
+export async function loadMatchedSkillBodies(
+  db: Queryable,
+  tenantId: string,
+  matched: readonly LoadedSkill[],
+): Promise<LoadedSkillBody[]> {
+  if (matched.length === 0) return [];
+  const ids = matched.map((skill) => skill.versionId);
+  const { rows } = await db.query<{ id: string; body: string }>(
+    `select id, body from skill_versions
+     where id = any($1::uuid[])
+       and (organization_id is null or organization_id = $2)`,
+    [ids, tenantId],
+  );
+  const bodies = new Map(rows.map((row) => [row.id, row.body]));
+  return matched.map((skill) => {
+    const body = bodies.get(skill.versionId);
+    if (body === undefined) throw new Error('corpo de skill ativa não encontrado');
+    validateSkillBody(body);
+    return { ...skill, body };
+  });
 }
 
 /** Normaliza para o matching: minúsculas + remove acentos (matcher robusto a diacrítico). */
@@ -268,13 +279,13 @@ export function matchSkills(skills: readonly LoadedSkill[], signal: string): Ski
  * Bloco do SUFIXO com os corpos das skills casadas (situacional, por-lead — depois do
  * prefixo cacheável). Vazio → '' (nada injetado; a economia de tokens da situação neutra).
  */
-export function renderMatchedSkillBodies(matched: readonly LoadedSkill[]): string {
+export function renderMatchedSkillBodies(matched: readonly LoadedSkillBody[]): string {
   if (matched.length === 0) {
     return '';
   }
   return [
     '## Skills situacionais ativas neste turno (siga o playbook abaixo)',
-    ...matched.map((s) => `### ${s.name}\n${s.body}`),
+    ...matched.map((s) => `### ${s.name}\n${s.description}\n${s.body}`),
   ].join('\n\n');
 }
 

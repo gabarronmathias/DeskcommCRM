@@ -173,6 +173,24 @@ describe("cobertura exaustiva do catálogo ativo Foodservice", () => {
     const question = "Boa noite, somos duas pessoas, vocês têm pizza portuguesa?";
     const match = searchFoodCatalogProducts({ products, categories, term: question, availableOnly: true });
     expect(match.map((row) => row.product.id)).toContain(ids.portuguesa);
+
+    const explicitSize = searchFoodCatalogProducts({
+      products,
+      categories,
+      term: "Quero uma Pizza Portuguesa Grande.",
+      availableOnly: true,
+    });
+    expect(explicitSize.filter((row) => row.score === explicitSize[0]?.score).map((row) => row.product.id))
+      .toEqual([ids.portuguesa]);
+
+    const deliveryIntent = searchFoodCatalogProducts({
+      products,
+      categories,
+      term: "Quero uma Pizza Calabresa Grande para entrega.",
+      availableOnly: true,
+    });
+    expect(deliveryIntent.filter((row) => row.score === deliveryIntent[0]?.score).map((row) => row.product.id))
+      .toEqual([ids.calabresa]);
   });
 
   it("resolve refrigerante como categoria de bebidas e preserva o filtro de volume", () => {
@@ -192,6 +210,13 @@ describe("cobertura exaustiva do catálogo ativo Foodservice", () => {
         availableOnly: true,
       }).map(({ product }) => product.id)).toEqual(["coca-2l", "guarana-2l"]);
     }
+
+    expect(searchFoodCatalogProducts({
+      products: beverageProducts,
+      categories: beverageCategories,
+      term: "Adicione um Guaraná 2L.",
+      availableOnly: true,
+    }).map(({ product }) => product.id)).toEqual(["guarana-2l"]);
   });
 
   it("a ferramenta pagina os matches completos e consulta modificadores do produto retornado", async () => {
