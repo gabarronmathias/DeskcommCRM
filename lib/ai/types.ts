@@ -38,6 +38,7 @@ export type SkipReason =
   | "assigned_to_human"
   | "window_24h_expired"
   | "budget_throttled"
+  | "budgeted_tenant_requires_reserved_agent_engine"
   | "silenced_post_handoff"
   | "handoff_recent"
   | "conversation_not_found"

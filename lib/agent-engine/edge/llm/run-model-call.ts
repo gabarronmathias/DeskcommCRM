@@ -15,7 +15,7 @@
  * cacheWriteTokens}. Validado no ai@7 via scripts/smoke-llm.sh (modelo real) —
  * upgrade de major re-valida esses paths pelo mesmo gate (regra dura 16).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { generateText, Output, stepCountIs, type ModelMessage, type StopCondition, type ToolSet } from "ai";
 import type pg from "pg";
@@ -26,7 +26,7 @@ import { scrubMessage } from "@/lib/sentry/scrub";
 import type { Logger } from "../../obs/logger";
 import { decidirParaOSeam } from "./binding-do-ponto";
 import { resolveOrgLlmConfig, type LlmEdgeConfig, type LlmResolveOverride } from "./credentials";
-import { costCents } from "./pricing";
+import { costCents, estimateWorstCaseCostCents } from "./pricing";
 import { createDefaultRegistry, type ProviderRegistry } from "./providers";
 import { buildStablePrefix, stablePrefixHash } from "./stable-prefix";
 import { prepareToolResultsForStep, type PruneToolResultsKnobs } from "../../agent/prune-tool-results";
@@ -48,6 +48,25 @@ export class LlmBudgetExceededError extends Error {
       "orçamento mensal de LLM da org esgotado — chamada recusada; ajuste o teto ou aguarde a virada do mês (agent_inbox_items kind=budget_exceeded)",
     );
   }
+}
+
+/** Recognizes the budget guard through SDK/job wrappers without matching text. */
+export function isLlmBudgetExceededError(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current !== null && !visited.has(current); depth += 1) {
+    visited.add(current);
+    if (
+      current instanceof LlmBudgetExceededError ||
+      (typeof current === "object" && current !== null &&
+        ("name" in current && (current as { name?: unknown }).name === "llm_budget_exceeded" ||
+         "errorCode" in current && (current as { errorCode?: unknown }).errorCode === "llm_budget_exceeded"))
+    ) return true;
+    current = typeof current === "object" && current !== null && "cause" in current
+      ? (current as { cause?: unknown }).cause
+      : null;
+  }
+  return false;
 }
 
 /** Provider da config sem entrada no registry — erro de config, nunca fallback. */
@@ -120,6 +139,32 @@ export interface RunModelCallInput {
 export interface RunModelCallDeps {
   registry?: ProviderRegistry;
   log?: Logger;
+}
+
+const BUDGETED_MAX_OUTPUT_TOKENS = 4096;
+const BUDGET_RESERVATION_SAFETY_FACTOR = 1.5;
+
+async function hasActiveBudgetEnforcement(db: pg.Pool, organizationId: string): Promise<boolean> {
+  try {
+    const { rows } = await db.query<{ enforcement_enabled: boolean }>(
+      `select enforcement_enabled from ai_budgets where organization_id = $1 limit 1`,
+      [organizationId],
+    );
+    return rows[0]?.enforcement_enabled === true;
+  } catch {
+    // Fail closed: this is an enforcement lookup, not an optional analytics read.
+    throw new LlmBudgetExceededError();
+  }
+}
+
+async function settleBudgetReservation(
+  db: pg.Pool,
+  organizationId: string,
+  runId: string | null,
+  operation: "finish_ai_budget_call" | "retain_ai_budget_call",
+): Promise<void> {
+  if (runId === null) return;
+  await db.query(`select public.${operation}($1::uuid, $2::uuid)`, [organizationId, runId]);
 }
 
 function stopAfterSuccessfulTool(toolNames: readonly string[]): StopCondition<ToolSet> {
@@ -273,7 +318,8 @@ export async function runModelCall(
       })
     : padrao;
 
-  await assertBudget(db, input.tenantId, config.monthlyBudgetCents);
+  const budgetEnforced = await hasActiveBudgetEnforcement(db, input.tenantId);
+  if (!budgetEnforced) await assertBudget(db, input.tenantId, config.monthlyBudgetCents);
 
   const model = publishedAgentCall ? input.model : decisao.modelId;
   if (model === null || model === undefined) {
@@ -296,6 +342,9 @@ export async function runModelCall(
     );
   }
   const { temperature, topP, topK, maxOutputTokens } = parsedParams.data;
+  const effectiveMaxOutputTokens = budgetEnforced
+    ? Math.min(maxOutputTokens ?? BUDGETED_MAX_OUTPUT_TOKENS, BUDGETED_MAX_OUTPUT_TOKENS)
+    : maxOutputTokens;
 
   // Disciplina de cache: o prefixo estável org-wide (system do playbook + tools
   // em ordem determinística) ganha os breakpoints AQUI, no seam — call sites
@@ -323,6 +372,7 @@ export async function runModelCall(
   let effectiveConfig = config;
   let effectiveModel = model;
   let effectiveOrigin: string = decisao.origem;
+  let activeBudgetRunId: string | null = null;
 
   const executar = async (
     callConfig: typeof config,
@@ -330,6 +380,8 @@ export async function runModelCall(
     callFactory: NonNullable<(typeof registry)[string]>,
     baseUrl?: string,
   ) => {
+    const budgetRunId = budgetEnforced ? randomUUID() : null;
+    activeBudgetRunId = budgetRunId;
     // Modelo OpenCode Zen: a chave é a do Vault, resolvida aqui no seam (o
     // registry só roteia pelo prefixo). A chave nunca sai deste escopo.
     const apiKey = callModel.startsWith("opencode/")
@@ -354,19 +406,47 @@ export async function runModelCall(
           ? [stopAfterSuccessfulTool(input.stopAfterSuccessfulTools)]
           : []),
       ],
-      prepareStep: ({ stepNumber, messages }) => {
+      prepareStep: async ({ stepNumber, messages }) => {
         currentStep = stepNumber + 1;
         const nextMessages =
           stepNumber === 0 || input.toolResultPruning === undefined
             ? messages
             : prepareToolResultsForStep(messages, stepNumber, input.toolResultPruning);
-        stepComponents = input.measurePromptTokenComponents
+        const components = (input.measurePromptTokenComponents || budgetEnforced)
           ? estimatePromptTokenComponents({
               system: prefix.system ?? "",
               tools: prefix.tools,
               messages: nextMessages,
             })
           : null;
+        stepComponents = input.measurePromptTokenComponents ? components : null;
+        if (budgetEnforced) {
+          const estimated = components === null
+            ? null
+            : estimateWorstCaseCostCents(
+                callModel,
+                components.total_tokens_estimated,
+                effectiveMaxOutputTokens ?? BUDGETED_MAX_OUTPUT_TOKENS,
+              );
+          const paddedEstimate = estimated === null
+            ? null
+            : Math.max(
+                0.0001,
+                Math.ceil(estimated * BUDGET_RESERVATION_SAFETY_FACTOR * 10_000) / 10_000,
+              );
+          let reservation: string | undefined;
+          try {
+            const reserved = await db.query<{ reserve_ai_budget_step: string }>(
+              `select public.reserve_ai_budget_step($1::uuid, $2::uuid, $3::integer,
+                       $4::numeric, $5::text, $6::text) as reserve_ai_budget_step`,
+              [input.tenantId, budgetRunId, currentStep, paddedEstimate, purpose, callModel],
+            );
+            reservation = reserved.rows[0]?.reserve_ai_budget_step;
+          } catch {
+            throw new LlmBudgetExceededError();
+          }
+          if (reservation !== "reserved") throw new LlmBudgetExceededError();
+        }
         if (stepComponents !== null) {
           deps.log?.info("llm: estimativa de tokens por componente", {
             ...toolFields,
@@ -382,7 +462,8 @@ export async function runModelCall(
       temperature,
       topP,
       topK,
-      maxOutputTokens,
+      maxOutputTokens: effectiveMaxOutputTokens,
+      ...(budgetEnforced ? { maxRetries: 0 } : {}),
       ...(input.outputSchema !== undefined
         ? { output: Output.object({ schema: input.outputSchema }) }
         : {}),
@@ -422,6 +503,14 @@ export async function runModelCall(
     // OpenAI-compatível. Providers canônicos ignoram o terceiro argumento.
     result = await executar(config, model, factory, decisao.baseUrl ?? undefined);
   } catch (err) {
+    if (budgetEnforced && activeBudgetRunId !== null) {
+      await settleBudgetReservation(db, input.tenantId, activeBudgetRunId, "retain_ai_budget_call").catch((settleError) => {
+        deps.log?.error("ai budget: reserva retida para proteção após falha", {
+          organization_id: input.tenantId,
+          error: settleError instanceof Error ? settleError.name : "unknown",
+        });
+      });
+    }
     // ─── A LINHA QUE FALTAVA ────────────────────────────────────────────────
     //
     // Até aqui o INSERT em llm_calls vivia só DEPOIS desta chamada, sem `try`
@@ -501,6 +590,14 @@ export async function runModelCall(
         primary_error_code: falhaPrimaria.error_code,
       });
     } catch (fallbackErr) {
+      if (budgetEnforced && activeBudgetRunId !== null) {
+        await settleBudgetReservation(db, input.tenantId, activeBudgetRunId, "retain_ai_budget_call").catch((settleError) => {
+          deps.log?.error("ai budget: reserva do fallback retida após falha", {
+            organization_id: input.tenantId,
+            error: settleError instanceof Error ? settleError.name : "unknown",
+          });
+        });
+      }
       await registrarFalha(db, {
         input,
         purpose,
@@ -530,30 +627,50 @@ export async function runModelCall(
   };
   const cost = costCents(effectiveModel, usage);
 
-  const { rows } = await db.query<{ id: string }>(
-    `insert into llm_calls
+  const insertSql = `insert into llm_calls
        (organization_id, contact_id, job_id, variant_id, purpose, provider, model,
         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_cents, latency_ms,
         status, origem_da_escolha)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'ok', $14)
-     returning id`,
-    [
-      input.tenantId,
-      input.leadId ?? null,
-      input.jobId ?? null,
-      input.variantId ?? null,
-      purpose,
-      effectiveConfig.provider,
-      effectiveModel,
-      usage.inputTokens,
-      usage.outputTokens,
-      usage.cacheReadTokens,
-      usage.cacheWriteTokens,
-      cost,
-      latencyMs,
-      effectiveOrigin,
-    ],
-  );
+     returning id`;
+  const insertValues = [
+    input.tenantId,
+    input.leadId ?? null,
+    input.jobId ?? null,
+    input.variantId ?? null,
+    purpose,
+    effectiveConfig.provider,
+    effectiveModel,
+    usage.inputTokens,
+    usage.outputTokens,
+    usage.cacheReadTokens,
+    usage.cacheWriteTokens,
+    cost,
+    latencyMs,
+    effectiveOrigin,
+  ];
+  let rows: { id: string }[];
+  if (budgetEnforced && activeBudgetRunId !== null) {
+    const client = await db.connect();
+    try {
+      await client.query("begin");
+      const inserted = await client.query<{ id: string }>(insertSql, insertValues);
+      await client.query(
+        `select public.finish_ai_budget_call($1::uuid, $2::uuid)`,
+        [input.tenantId, activeBudgetRunId],
+      );
+      await client.query("commit");
+      rows = inserted.rows;
+    } catch (err) {
+      await client.query("rollback").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } else {
+    const inserted = await db.query<{ id: string }>(insertSql, insertValues);
+    rows = inserted.rows;
+  }
 
   // Só métricas — nunca conteúdo de mensagem (PII) nem chave.
   deps.log?.info("llm: chamada concluída", {

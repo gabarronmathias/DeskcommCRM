@@ -21,13 +21,13 @@ import { buildBudgetAlarmEmail } from "@/lib/email/templates/ai-budget-alarm";
 
 interface BudgetRow {
   organization_id: string;
+  enforcement_enabled: boolean;
   monthly_limit_cents: number;
   current_month_consumed_cents: number;
-  alarm_threshold_pct: number;
+  reserved_cents: number;
   action_at_100pct: string;
   is_throttled: boolean;
   is_disabled: boolean;
-  last_alarm_sent_at: string | null;
 }
 
 export interface BudgetCheckerStats {
@@ -36,7 +36,7 @@ export interface BudgetCheckerStats {
   throttled: number;
 }
 
-const ALARM_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const ALERT_THRESHOLDS = [50, 75, 90, 100] as const;
 
 function pctOf(consumed: number, limit: number): number {
   if (!limit || limit <= 0) return 0;
@@ -94,7 +94,7 @@ async function emitEvent(
   eventType: string,
   orgId: string,
   payload: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const { error } = await admin.rpc("emit_event" as never, {
     p_event_type: eventType,
     p_entity_kind: "organization",
@@ -108,7 +108,9 @@ async function emitEvent(
       orgId,
       error: error.message,
     });
+    return false;
   }
+  return true;
 }
 
 export async function runBudgetChecker(): Promise<BudgetCheckerStats> {
@@ -119,11 +121,16 @@ export async function runBudgetChecker(): Promise<BudgetCheckerStats> {
     throttled: 0,
   };
 
+  const { error: expiryError } = await admin.rpc("expire_ai_budget_reservations" as never);
+  if (expiryError) {
+    // An expired in-flight estimate is retained as consumed; failing to sweep
+    // can only hold capacity back, never permit additional unreserved spend.
+    console.warn("[ai-budget] stale reservation sweep failed", { error: expiryError.message });
+  }
+
   const { data: rows, error } = await admin
     .from("ai_budgets")
-    .select(
-      "organization_id, monthly_limit_cents, current_month_consumed_cents, alarm_threshold_pct, action_at_100pct, is_throttled, is_disabled, last_alarm_sent_at",
-    )
+    .select("*")
     .gt("monthly_limit_cents", 0);
 
   if (error) {
@@ -131,38 +138,41 @@ export async function runBudgetChecker(): Promise<BudgetCheckerStats> {
     return stats;
   }
 
-  const budgets = (rows ?? []) as BudgetRow[];
+  const budgets = ((rows ?? []) as unknown as BudgetRow[]).filter((budget) => budget.enforcement_enabled);
   stats.scanned = budgets.length;
-  const now = Date.now();
-
   for (const b of budgets) {
-    const pct = pctOf(b.current_month_consumed_cents, b.monthly_limit_cents);
+    const committedCents = Number(b.current_month_consumed_cents) + Number(b.reserved_cents ?? 0);
+    const pct = pctOf(committedCents, b.monthly_limit_cents);
+    let alert100Claimed = false;
 
-    // ---- Warning (>= alarm_threshold_pct, cooldown 24h) ------------------
-    const lastAlarmMs = b.last_alarm_sent_at
-      ? new Date(b.last_alarm_sent_at).getTime()
-      : 0;
-    const cooledDown = !lastAlarmMs || now - lastAlarmMs >= ALARM_COOLDOWN_MS;
-
-    if (pct >= b.alarm_threshold_pct && cooledDown) {
-      await emitEvent(admin, "ai.budget_warning", b.organization_id, {
-        pct,
-        consumed_cents: b.current_month_consumed_cents,
-        limit_cents: b.monthly_limit_cents,
-      });
-
-      const { error: updErr } = await admin
-        .from("ai_budgets")
-        .update({ last_alarm_sent_at: new Date().toISOString() })
-        .eq("organization_id", b.organization_id);
-      if (updErr) {
-        console.warn("[ai-budget] failed to stamp last_alarm_sent_at", {
-          orgId: b.organization_id,
-          error: updErr.message,
+    for (const threshold of ALERT_THRESHOLDS) {
+      if (pct < threshold) continue;
+      const { data: claimed, error: claimError } = await admin.rpc(
+        "claim_ai_budget_alert_threshold" as never,
+        { p_organization_id: b.organization_id, p_threshold_pct: threshold } as never,
+      );
+      if (claimError || claimed !== true) {
+        if (claimError) console.warn("[ai-budget] alert threshold claim failed", {
+          orgId: b.organization_id, threshold, error: claimError.message,
         });
+        continue;
       }
 
-      // Email admins (fire-and-forget).
+      const eventSent = await emitEvent(admin, "ai.budget_warning", b.organization_id, {
+        pct,
+        threshold_pct: threshold,
+        consumed_cents: b.current_month_consumed_cents,
+        reserved_cents: b.reserved_cents,
+        limit_cents: b.monthly_limit_cents,
+      });
+      if (!eventSent) {
+        await admin.rpc("release_ai_budget_alert_threshold" as never, {
+          p_organization_id: b.organization_id, p_threshold_pct: threshold,
+        } as never);
+        continue;
+      }
+      if (threshold === 100) alert100Claimed = true;
+
       try {
         const [orgName, emails] = await Promise.all([
           fetchOrgName(admin, b.organization_id),
@@ -170,8 +180,8 @@ export async function runBudgetChecker(): Promise<BudgetCheckerStats> {
         ]);
         if (emails.length > 0) {
           const tpl = buildBudgetAlarmEmail({
-            pct,
-            consumedCents: b.current_month_consumed_cents,
+            pct: Math.max(pct, threshold),
+            consumedCents: committedCents,
             limitCents: b.monthly_limit_cents,
             orgName,
             dashboardUrl: `${appUrl()}/app/ai/usage`,
@@ -184,45 +194,40 @@ export async function runBudgetChecker(): Promise<BudgetCheckerStats> {
             tags: [
               { name: "kind", value: "ai-budget-alarm" },
               { name: "org", value: b.organization_id },
+              { name: "threshold", value: String(threshold) },
             ],
           });
         }
       } catch (err) {
+        // The event is durable in event_log; email is secondary and never
+        // changes enforcement or causes a paid model retry.
         console.warn("[ai-budget] alarm email dispatch failed", {
           orgId: b.organization_id,
+          threshold,
           err: err instanceof Error ? err.message : String(err),
         });
       }
-
       stats.warnings_emitted += 1;
     }
 
-    // ---- Throttle / disable at 100% --------------------------------------
-    if (pct >= 100 && !b.is_throttled && !b.is_disabled) {
-      const action = b.action_at_100pct === "disable" ? "disable" : "throttle";
-      const patch =
-        action === "disable" ? { is_disabled: true } : { is_throttled: true };
-
-      const { error: thrErr } = await admin
+    if (pct >= 100 && Number(b.current_month_consumed_cents) >= b.monthly_limit_cents) {
+      const { error: disableError } = await admin
         .from("ai_budgets")
-        .update(patch)
+        .update({ is_disabled: true })
         .eq("organization_id", b.organization_id);
-      if (thrErr) {
-        console.warn("[ai-budget] failed to apply throttle", {
-          orgId: b.organization_id,
-          action,
-          error: thrErr.message,
-        });
-        continue;
-      }
-
+      if (disableError) console.warn("[ai-budget] failed to apply 100% disable", {
+        orgId: b.organization_id, error: disableError.message,
+      });
+      else if (!b.is_disabled) stats.throttled += 1;
+    }
+    if (alert100Claimed) {
       await emitEvent(admin, "ai.budget_throttled", b.organization_id, {
         pct,
         consumed_cents: b.current_month_consumed_cents,
+        reserved_cents: b.reserved_cents,
         limit_cents: b.monthly_limit_cents,
-        action,
+        action: b.action_at_100pct,
       });
-      stats.throttled += 1;
     }
   }
 

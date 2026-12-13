@@ -22,13 +22,19 @@ const patchSchema = z
     monthly_limit_cents: z.number().int().min(0).optional(),
     alarm_threshold_pct: z.number().int().min(1).max(100).optional(),
     action_at_100pct: z.enum(["throttle", "disable"]).optional(),
+    enforcement_enabled: z.literal(true).optional(),
   })
   .refine(
     (v) =>
       v.monthly_limit_cents !== undefined ||
       v.alarm_threshold_pct !== undefined ||
-      v.action_at_100pct !== undefined,
+      v.action_at_100pct !== undefined ||
+      v.enforcement_enabled !== undefined,
     { message: "At least one field is required." },
+  )
+  .refine(
+    (v) => v.enforcement_enabled !== true || (v.monthly_limit_cents !== undefined && v.monthly_limit_cents > 0),
+    { message: "Activating enforcement requires a positive monthly_limit_cents." },
   );
 
 export async function GET(_req: NextRequest): Promise<Response> {
@@ -63,6 +69,25 @@ export async function PATCH(req: NextRequest): Promise<Response> {
   }
 
   const admin = createAdminClient();
+
+  if (parsed.data.enforcement_enabled === true) {
+    // Activation is a one-time, tenant-scoped operation. The RPC resets the
+    // counter only on the first enable, starts the window at server time, and
+    // refuses to restart an already active allowance on repeated requests.
+    const { error } = await admin.rpc("activate_ai_budget" as never, {
+      p_organization_id: activeOrg.orgId,
+      p_monthly_limit_cents: parsed.data.monthly_limit_cents,
+      p_duration_days: 30,
+    } as never);
+    if (error) {
+      console.warn("[ai-budget] activation failed", {
+        orgId: activeOrg.orgId,
+        error: error.message,
+      });
+      return fail("internal_error", "Erro ao ativar proteção financeira.", 500, { requestId });
+    }
+    return ok(await getBudgetStatus(activeOrg.orgId), { requestId });
+  }
 
   // Upsert: ensure a row exists for this org.
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };

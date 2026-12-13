@@ -13,6 +13,7 @@ import { generateText } from "ai";
 
 import { audit } from "@/lib/audit";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isBudgetEnforcementEnabled } from "@/lib/ai/budget/check";
 import { buildModel, chaveDePlataforma } from "@/lib/ai/runtime/agent";
 import { loadCredential } from "@/lib/ai/credentials";
 import { slugDeNome } from "@/lib/leads/stage-editing";
@@ -138,6 +139,16 @@ export async function dadosDoPasso(orgId: string, negocio: string): Promise<Dado
   }
 
   const ctx = { nome: negocio, oQueFaz };
+  if (await isBudgetEnforcementEnabled(orgId)) {
+    return {
+      atual,
+      sugestao: {
+        origem: "pacote",
+        pacote: escolherPacotePorTexto(`${negocio} ${oQueFaz}`),
+        porque: "Sugestão automática pausada pelo limite financeiro de IA; o pacote pode ser escolhido e editado manualmente.",
+      },
+    };
+  }
   const cerebro = await cerebroDoFuncionario(admin, orgId);
 
   if ("erro" in cerebro) {

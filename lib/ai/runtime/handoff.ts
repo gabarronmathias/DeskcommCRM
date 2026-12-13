@@ -10,7 +10,7 @@ import { triggerHandoff, type HandoffReason } from "@/lib/ai/handoff/orchestrato
 import { createAdminClient } from "@/lib/supabase/admin";
 import { finalizeRun, type FinalizeRunInput } from "./finalize";
 
-export type HandoffSource = "sentinel" | "tool";
+export type HandoffSource = "sentinel" | "tool" | "budget";
 
 export interface FinalizeHandoffInput {
   runId: string;

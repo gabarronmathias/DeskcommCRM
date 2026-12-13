@@ -17,6 +17,7 @@ export interface BudgetStatus {
   organization_id: string;
   monthly_limit_cents: number;
   current_month_consumed_cents: number;
+  reserved_cents: number;
   pct: number;
   is_throttled: boolean;
   is_disabled: boolean;
@@ -25,10 +26,11 @@ export interface BudgetStatus {
   current_period_start: string;
   last_alarm_sent_at: string | null;
   updated_at: string;
+  enforcement_enabled: boolean;
+  budget_started_at: string | null;
+  budget_expires_at: string | null;
+  alerted_thresholds_pct: number[];
 }
-
-const COLUMNS =
-  "organization_id, monthly_limit_cents, current_month_consumed_cents, alarm_threshold_pct, action_at_100pct, current_period_start, last_alarm_sent_at, is_throttled, is_disabled, updated_at";
 
 const DEFAULTS = {
   monthly_limit_cents: 0,
@@ -37,6 +39,8 @@ const DEFAULTS = {
   action_at_100pct: "throttle" as const,
   is_throttled: false,
   is_disabled: false,
+  reserved_cents: 0,
+  enforcement_enabled: false,
 };
 
 function pctOf(consumed: number, limit: number): number {
@@ -60,12 +64,28 @@ export async function isBudgetExhausted(orgId: string): Promise<boolean> {
   return Boolean(data.is_throttled) || Boolean(data.is_disabled);
 }
 
+/**
+ * True only when the tenant opted into the activation-scoped, pre-call guard.
+ * Direct auxiliary provider paths use this to avoid bypassing the canonical
+ * reservation seam. Database read failures throw so callers can fail closed.
+ */
+export async function isBudgetEnforcementEnabled(orgId: string): Promise<boolean> {
+  const admin = createAdminClient();
+  const { data, error } = await admin
+    .from("ai_budgets")
+    .select("enforcement_enabled")
+    .eq("organization_id", orgId)
+    .maybeSingle();
+  if (error) throw new Error("ai_budget_enforcement_read_failed");
+  return data?.enforcement_enabled === true;
+}
+
 /** Full budget snapshot for UI / API. Falls back to safe defaults. */
 export async function getBudgetStatus(orgId: string): Promise<BudgetStatus> {
   const admin = createAdminClient();
   const { data } = await admin
     .from("ai_budgets")
-    .select(COLUMNS)
+    .select("*")
     .eq("organization_id", orgId)
     .maybeSingle();
 
@@ -80,6 +100,7 @@ export async function getBudgetStatus(orgId: string): Promise<BudgetStatus> {
       organization_id: orgId,
       monthly_limit_cents: DEFAULTS.monthly_limit_cents,
       current_month_consumed_cents: DEFAULTS.current_month_consumed_cents,
+      reserved_cents: DEFAULTS.reserved_cents,
       pct: 0,
       is_throttled: DEFAULTS.is_throttled,
       is_disabled: DEFAULTS.is_disabled,
@@ -88,17 +109,25 @@ export async function getBudgetStatus(orgId: string): Promise<BudgetStatus> {
       current_period_start: periodStart,
       last_alarm_sent_at: null,
       updated_at: new Date().toISOString(),
+      enforcement_enabled: false,
+      budget_started_at: null,
+      budget_expires_at: null,
+      alerted_thresholds_pct: [],
     };
   }
 
+  const raw = data as unknown as Record<string, unknown>;
+
   const monthlyLimit = Number(data.monthly_limit_cents ?? 0);
   const consumed = Number(data.current_month_consumed_cents ?? 0);
+  const reserved = Number(raw["reserved_cents"] ?? 0);
 
   return {
     organization_id: data.organization_id,
     monthly_limit_cents: monthlyLimit,
     current_month_consumed_cents: consumed,
-    pct: pctOf(consumed, monthlyLimit),
+    reserved_cents: reserved,
+    pct: pctOf(consumed + reserved, monthlyLimit),
     is_throttled: Boolean(data.is_throttled),
     is_disabled: Boolean(data.is_disabled),
     alarm_threshold_pct: Number(data.alarm_threshold_pct ?? DEFAULTS.alarm_threshold_pct),
@@ -106,5 +135,11 @@ export async function getBudgetStatus(orgId: string): Promise<BudgetStatus> {
     current_period_start: String(data.current_period_start),
     last_alarm_sent_at: (data.last_alarm_sent_at as string | null) ?? null,
     updated_at: String(data.updated_at),
+    enforcement_enabled: Boolean(raw["enforcement_enabled"]),
+    budget_started_at: (raw["budget_started_at"] as string | null) ?? null,
+    budget_expires_at: (raw["budget_expires_at"] as string | null) ?? null,
+    alerted_thresholds_pct: Array.isArray(raw["alerted_thresholds_pct"])
+      ? (raw["alerted_thresholds_pct"] as number[])
+      : [],
   };
 }
