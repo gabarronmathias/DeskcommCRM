@@ -18234,6 +18234,21 @@ create or replace function public.fn_update_budget_consumption()
 returns trigger language plpgsql security definer set search_path = public, pg_temp
 as $$
 begin
+  -- Keep the legacy counter live until a tenant explicitly opts into the
+  -- activation-scoped guard. Non-enforced llm_calls must continue to count.
+  if tg_table_name = 'llm_calls' and not exists (
+    select 1 from public.ai_budgets
+     where organization_id = new.organization_id and enforcement_enabled
+  ) then
+    insert into public.ai_budgets (organization_id, current_month_consumed_cents)
+    values (new.organization_id, coalesce(new.cost_cents, 0))
+    on conflict (organization_id) do update
+      set current_month_consumed_cents = public.ai_budgets.current_month_consumed_cents
+            + coalesce(new.cost_cents, 0),
+          updated_at = now();
+    return new;
+  end if;
+
   if tg_table_name = 'llm_calls' then
     update public.ai_budgets set
       current_month_consumed_cents = current_month_consumed_cents + coalesce(new.cost_cents, 0),
