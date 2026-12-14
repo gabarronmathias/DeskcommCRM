@@ -62,6 +62,9 @@ const deps = {
   conversationId: 'conversation-1',
   tenantSlug: 'chopperia-do-gordo',
 };
+// Sábado às 08:19 em São Paulo: a política da Chopperia cobra R$ 0,00 no fim
+// de semana. Fixar o relógio evita que estes cenários dependam do dia da CI.
+const weekendDeliveryNow = new Date('2026-12-12T11:19:00.000Z');
 
 describe('Sarah foodservice structured actions', () => {
   beforeEach(() => {
@@ -168,7 +171,7 @@ describe('Sarah foodservice structured actions', () => {
     expect(fixture.snapshot.deliveryAddressDraft?.neighborhood).toBe('Califórnia');
 
     const validated = await runFoodserviceAction(
-      { ...deps, now: new Date('2026-12-12T11:19:00.000Z') },
+      { ...deps, now: weekendDeliveryNow },
       { action: 'set_checkout', address: 'Meu bairro é Califórnia, em Jacareí.' },
       'Meu bairro é Califórnia, em Jacareí.',
     );
@@ -224,7 +227,7 @@ describe('Sarah foodservice structured actions', () => {
 
     await runFoodserviceAction(deps, { action: 'set_checkout' }, 'Vila Carrão');
     await runFoodserviceAction(deps, { action: 'set_checkout' }, 'Desculpe, bairro Califórnia');
-    const validAddress = await runFoodserviceAction(deps, { action: 'set_checkout' },
+    const validAddress = await runFoodserviceAction({ ...deps, now: weekendDeliveryNow }, { action: 'set_checkout' },
       'Meu bairro é Califórnia, em Jacareí');
     expect(validAddress).toMatchObject({
       ok: true,
@@ -283,7 +286,10 @@ describe('Sarah foodservice structured actions', () => {
     });
     await captureExplicitCheckoutFactsFromInbound(deps, 'Vila Carrão');
     await captureExplicitCheckoutFactsFromInbound(deps, 'Desculpe, bairro Califórnia');
-    await captureExplicitCheckoutFactsFromInbound(deps, 'Meu bairro é Califórnia, em Jacareí.');
+    await captureExplicitCheckoutFactsFromInbound(
+      { ...deps, now: weekendDeliveryNow },
+      'Meu bairro é Califórnia, em Jacareí.',
+    );
     expect(fixture.snapshot).toMatchObject({
       deliveryCity: 'Jacareí', deliveryNeighborhood: 'Califórnia', deliveryFeeCents: 0,
     });
