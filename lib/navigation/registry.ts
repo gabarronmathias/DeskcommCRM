@@ -31,7 +31,6 @@ import {
   ScalesSimple,
   ShieldCheck,
   Signpost,
-  Storefront,
   UserCircle,
   Users,
   UsersThree,
@@ -336,26 +335,7 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     minRole: "manager",
     sidebar: true,
   },
-  {
-    href: "/app/integrations/nuvemshop",
-    label: "Nuvemshop",
-    description: "Conecte a loja Nuvemshop para sincronizar pedidos e dados da operação.",
-    icon: PuzzlePiece,
-    group: "canais",
-    minRole: "admin",
-    sidebar: true,
-  },
-
   // ---- Análise — olhar o sistema funcionando ----
-  {
-    href: "/app/command-center",
-    label: "Command Center",
-    description: "Central de operação 24/7: Hermes, fila, Sarah WhatsApp, alertas e controles.",
-    icon: Gauge,
-    group: "analise",
-    sidebar: true,
-    minRole: "manager",
-  },
   {
     href: "/app/metrics",
     label: "Relatórios",

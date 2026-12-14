@@ -100,6 +100,25 @@ describe("sidebarGroups", () => {
     expect(ids).toContain("atendimento");
   });
 
+  it("oculta Nuvemshop e Command Center de todas as projeções de navegação", () => {
+    const ocultos = ["/app/integrations/nuvemshop", "/app/command-center"];
+    const sidebar = sidebarGroups(true, null);
+    const busca = searchable(true, null).map((d) => d.href);
+
+    for (const href of ocultos) {
+      expect(NAV_DESTINATIONS.map((d) => d.href)).not.toContain(href);
+      expect(sidebar.flatMap((g) => g.items.map((d) => d.href))).not.toContain(href);
+      expect(busca).not.toContain(href);
+    }
+
+    // Análise continua tendo outros destinos; o Sidebar já omite qualquer grupo vazio.
+    expect(sidebar.find((g) => g.group.id === "analise")?.items.map((d) => d.href)).toEqual([
+      "/app/metrics",
+      "/app/ai/evolution",
+      "/app/audit",
+    ]);
+  });
+
   it("a ordem dentro do grupo de IA é a do uso real: agentes, follow-ups, roteadores", () => {
     // Provedores e Execuções NÃO entram aqui, e a razão é medida: pô-las na
     // sidebar estourou a dobra em 900px (e2e `navegacao.spec.ts`). Elas seguem
