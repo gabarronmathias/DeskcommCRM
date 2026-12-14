@@ -75,13 +75,14 @@ describe("Sidebar agrupado", () => {
     expect(screen.getByRole("link", { name: "Funis" })).toHaveAttribute("href", "/app/kanban");
   });
 
-  it("desenterra Nuvemshop e Audit Log", () => {
+  it("oculta Nuvemshop e Command Center sem apagar Análise nem Audit Log", () => {
     comoPapel("admin");
     render(<Sidebar collapsed={false} />);
-    // Nuvemshop não tinha link nenhum no app; Audit Log só existia via card em
-    // Configurações. Canal oficial não está aqui de propósito: virou aba de
-    // Conexões no PR #105, e Conexões é a porta.
-    expect(screen.getByRole("link", { name: /Nuvemshop/ })).toBeTruthy();
+    // As páginas ficam preservadas para reutilização futura, sem ponto de acesso
+    // na navegação do CRM Foodservice. Análise permanece porque ainda tem outros destinos.
+    expect(screen.queryByRole("link", { name: /Nuvemshop/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Command Center/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Análise" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Audit Log/ })).toBeTruthy();
   });
 
