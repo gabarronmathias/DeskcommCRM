@@ -19,6 +19,7 @@ import { deriveVideoText } from "@/lib/messaging/media/video-derive";
 import { apiTranscriptionProvider } from "@/lib/messaging/media/transcription";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isBudgetEnforcementEnabled } from "@/lib/ai/budget/check";
 
 export const MEDIA_DERIVE_CONSUMER_KEY = "media_derive_v1";
 const DRAIN_MAX_ATTEMPTS = 5; // espelho de lib/event-log/drain.ts
@@ -81,6 +82,27 @@ export async function deriveMessageMedia(row: EventRow): Promise<HandlerResult> 
     await admin.from("messages").update({ media_derived_status: "failed" })
       .eq("id", msg.id).eq("organization_id", msg.organization_id);
   };
+
+  // Image/audio/video adapters call paid providers outside runModelCall and do
+  // not have reliable pre-call pricing for the media payload. Fail visibly for
+  // a budgeted tenant instead of allowing an unreserved charge to bypass cap.
+  if (["image", "audio", "video"].includes(msg.type)) {
+    try {
+      if (await isBudgetEnforcementEnabled(row.organization_id)) {
+        await markFailed();
+        await avisarMidiaNaoLida(
+          row.organization_id,
+          msg.type,
+          "a interpretação de mídia foi pausada enquanto o limite financeiro do Agent Engine está ativo",
+        );
+        return { consumer_key, status: "skipped", detail: "tenant_ai_budget_guarded" };
+      }
+    } catch {
+      await markFailed();
+      await avisarMidiaNaoLida(row.organization_id, msg.type, "não foi possível verificar o limite financeiro");
+      return { consumer_key, status: "error", detail: "ai_budget_guard_unavailable" };
+    }
+  }
 
   try {
     const dl = await admin.storage.from("whatsapp-media").download(msg.media_storage_path);

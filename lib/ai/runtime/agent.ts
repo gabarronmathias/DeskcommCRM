@@ -32,6 +32,7 @@ import { generateText, stepCountIs, type LanguageModel, type StopCondition, type
 import { ALIBABA_ENDPOINT, OPENROUTER_ENDPOINT } from "@/lib/agent-engine/edge/llm/providers";
 import { CredentialUnavailableError, loadCredential } from "@/lib/ai/credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isBudgetEnforcementEnabled } from "@/lib/ai/budget/check";
 import { audit } from "@/lib/audit";
 import type { McpAuthResult } from "@/lib/mcp/auth";
 import { MCP_ADDITIONAL_SCOPES, type McpContext } from "@/lib/mcp/types";
@@ -216,6 +217,34 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
     run.status === "handoff"
   ) {
     return { run_id: run.id, status: "skipped" };
+  }
+
+  // Deprecated runtime does not reserve each provider step. An explicitly
+  // budgeted tenant must use the canonical Agent Engine seam or go to a human.
+  if (await isBudgetEnforcementEnabled(run.organization_id)) {
+    if (run.conversation_id && !run.is_dry_run) {
+      await finalizeHandoff({
+        runId: run.id,
+        organizationId: run.organization_id,
+        conversationId: run.conversation_id,
+        reason: "budget_guarded_runtime",
+        source: "budget",
+        latencyMs: Date.now() - startedAt,
+        isDryRun: false,
+      });
+      return {
+        run_id: run.id,
+        status: "handoff",
+        abort_reason: "budget:canonical_engine_required",
+        latency_ms: Date.now() - startedAt,
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_cents: 0,
+        steps_count: 0,
+        would_send_to: { session: null, chat_id: null },
+      };
+    }
+    return failRun(run, "budgeted_tenant_requires_canonical_engine", "This tenant only allows pre-reserved Agent Engine calls.", startedAt);
   }
 
   // 2) Promote to running. For non-dry-run rows, the partial unique index

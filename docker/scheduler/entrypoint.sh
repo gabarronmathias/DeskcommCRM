@@ -53,6 +53,7 @@ CRONS="
 */10 * * * *|60|api/v1/cron/contact-avatars
 */15 * * * *|60|api/v1/cron/risk-watcher
 */30 * * * *|60|api/v1/cron/contact-phones
+*/5 * * * *|60|api/v1/cron/ai-budget-checker
 * * * * *|60|api/v1/cron/prospecting-dispatch
 0 9 * * 1-5|240|api/v1/cron/prospecting-capture
 17 * * * *|60|api/v1/cron/contact-proposals-watcher

@@ -42,6 +42,7 @@ import { WahaChannelAdapter } from '../edge/channel/waha-adapter';
 import { applySendOutcome } from '../edge/crm/send-message';
 import {
   runModelCall,
+  isLlmBudgetExceededError,
   tool,
   type LlmEdgeConfig,
   type ModelMessage,
@@ -2749,12 +2750,39 @@ export async function runAgentTurn(
 export function createInboundTurnHandler(deps: InboundTurnDeps) {
   return async (job: JobRow, pool: pg.Pool, ctx: { workerId: string }): Promise<void> => {
     const payload = inboundTurnPayloadSchema.parse(job.payload);
-    await runAgentTurn(deps, job, pool, ctx, {
-      channelSessionId: payload.channel_session_id,
-      conversationId: payload.conversation_id,
-      inboundMessageId: payload.inbound_message_id,
-      buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta, entregues }) =>
-        buildOpeningMessage(previous, leadState, context, notesIndexBlock, projeta, entregues),
-    });
+    try {
+      await runAgentTurn(deps, job, pool, ctx, {
+        channelSessionId: payload.channel_session_id,
+        conversationId: payload.conversation_id,
+        inboundMessageId: payload.inbound_message_id,
+        buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta, entregues }) =>
+          buildOpeningMessage(previous, leadState, context, notesIndexBlock, projeta, entregues),
+      });
+    } catch (error) {
+      if (!isLlmBudgetExceededError(error)) throw error;
+      const leadId = job.contact_id ?? (await pool.query<{ contact_id: string | null }>(
+        `select contact_id from conversations where organization_id = $1 and id = $2 limit 1`,
+        [job.organization_id, payload.conversation_id],
+      )).rows[0]?.contact_id ?? null;
+      if (leadId === null) throw new Error("ai_budget_handoff_contact_missing");
+
+      await performHumanHandoff(
+        pool,
+        { tenantId: job.organization_id, leadId, conversationId: payload.conversation_id },
+        {
+          reason: "ai_budget_exhausted",
+          inboxTitle: "Limite financeiro da Sarah atingido — assumir atendimento",
+          conversationSummary:
+            "A chamada paga foi bloqueada antes do provider porque a reserva não cabia no orçamento disponível. O operador deve continuar a conversa.",
+          log: withFields(deps.log, { job_id: job.id, tenant_id: job.organization_id }),
+        },
+      );
+      deps.log.warn("turno encaminhado para humano pelo guard financeiro", {
+        job_id: job.id,
+        tenant_id: job.organization_id,
+        conversation_id: payload.conversation_id,
+      });
+      // O job é concluído: o estado durable de handoff impede retry da LLM.
+    }
   };
 }

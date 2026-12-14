@@ -23,6 +23,7 @@ import { logInvocation } from "@/lib/ai/log-invocation";
 import { SENTIMENT_SYSTEM_PROMPT } from "@/lib/ai/prompts/sentiment";
 import type { EventRow } from "@/lib/event-log/dispatcher";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isBudgetEnforcementEnabled } from "@/lib/ai/budget/check";
 
 const SENTIMENT_MODEL = DEFAULT_CLASSIFIER_MODEL; // "anthropic/claude-haiku-4-5"
 const DEFAULT_SENTIMENT_THRESHOLD = 0.3;
@@ -114,6 +115,12 @@ export async function processSentiment(event: EventRow): Promise<SentimentResult
     const body = (message.body ?? "").trim();
     if (!body) {
       return { skipped: true, reason: "empty_body" };
+    }
+
+    // This optional auxiliary call has no pre-call reservation path. Once an
+    // org opts into the hard budget, only the reserved Agent Engine may spend.
+    if (await isBudgetEnforcementEnabled(event.organization_id)) {
+      return { skipped: true, reason: "budgeted_agent_engine_only" };
     }
 
     // ── Load active agent to read sentiment_threshold config ──────────────

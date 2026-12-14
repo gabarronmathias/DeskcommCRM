@@ -21,6 +21,12 @@ vi.mock("ai", () => ({
   embed: (args: unknown) => embedSpy(args),
 }));
 
+// These tests exercise model resolution with budget enforcement disabled; the
+// active-budget path has its own reservation/ledger tests and no provider calls.
+vi.mock("@/lib/ai/budget/check", () => ({
+  isBudgetEnforcementEnabled: async () => false,
+}));
+
 vi.mock("@/lib/ai/gateway", async () => {
   const real = await vi.importActual<typeof import("@/lib/ai/gateway")>("@/lib/ai/gateway");
   return {

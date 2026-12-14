@@ -10,6 +10,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 interface BudgetRow {
   organization_id: string;
+  enforcement_enabled: boolean;
+  budget_expires_at: string | null;
 }
 
 export interface BudgetResetStats {
@@ -52,7 +54,7 @@ export async function runBudgetReset(): Promise<BudgetResetStats> {
   // Find all budgets whose current_period_start is older than this month.
   const { data: rows, error } = await admin
     .from("ai_budgets")
-    .select("organization_id")
+    .select("*")
     .lt("current_period_start", periodStart);
 
   if (error) {
@@ -60,10 +62,17 @@ export async function runBudgetReset(): Promise<BudgetResetStats> {
     return { reset_count: 0 };
   }
 
-  const budgets = (rows ?? []) as BudgetRow[];
+  const budgets = (rows ?? []) as unknown as BudgetRow[];
   let resetCount = 0;
 
   for (const b of budgets) {
+    // The temporary activation allowance is measured from its activation
+    // timestamp and must not replenish at the calendar-month boundary.
+    if (
+      b.enforcement_enabled &&
+      b.budget_expires_at !== null &&
+      new Date(b.budget_expires_at).getTime() > Date.now()
+    ) continue;
     const { error: updErr } = await admin
       .from("ai_budgets")
       .update({

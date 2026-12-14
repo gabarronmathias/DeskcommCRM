@@ -30,7 +30,9 @@ export type HandoffReason =
   | "low_confidence"
   | "critical_stage"
   | "legal_mention"
-  | "refund_mention";
+  | "refund_mention"
+  | "ai_budget_exhausted"
+  | "budget_guarded_runtime";
 
 export interface TriggerHandoffInput {
   conversationId: string;

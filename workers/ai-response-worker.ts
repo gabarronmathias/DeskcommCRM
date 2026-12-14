@@ -407,9 +407,19 @@ async function buildContext(input: BuildContextInput): Promise<GuardDecision> {
   // Budget guard (IA-02)
   const { data: budget } = await admin
     .from("ai_budgets")
-    .select("organization_id, is_throttled, is_disabled")
+    .select("organization_id, is_throttled, is_disabled, enforcement_enabled")
     .eq("organization_id", input.organizationId)
     .maybeSingle();
+  if (budget?.enforcement_enabled) {
+    await triggerHandoff({
+      conversationId: input.conversationId,
+      organizationId: input.organizationId,
+      reason: "budget_guarded_runtime",
+      leadId: await resolveLeadId(input.organizationId, c.contact_id),
+      metadata: { source: "unreserved_legacy_runtime" },
+    });
+    return skip("budgeted_tenant_requires_reserved_agent_engine");
+  }
   if (budget?.is_throttled || budget?.is_disabled) return skip("budget_throttled");
 
   // Recent messages (chronological, last RECENT_MESSAGES_LIMIT)
