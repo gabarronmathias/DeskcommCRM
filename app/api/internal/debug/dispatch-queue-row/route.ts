@@ -22,6 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type NextRequest } from "next/server";
+import { LEGACY_CHANNEL_KEY } from "@/lib/channels/prospecting";
 import { fail, ok } from "@/lib/api/wrappers";
 import { isAuthorizedProspectingCron } from "@/lib/prospecting/cron-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -86,7 +87,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     .from("channel_sessions")
     .select("id")
     .eq("organization_id", lead.organization_id)
-    .eq("provider", "waha")
+    .eq("provider", LEGACY_CHANNEL_KEY)
     .eq("status", "WORKING")
     .order("created_at", { ascending: false })
     .limit(1)

@@ -2,7 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { ApiError } from "@/lib/api/types";
-import { getWahaClient } from "@/lib/waha/client";
+import { contactIdentityFromPhoneCheck, contactSourceMetadataWithChannelLid, isReachoutTimelock,
+  prospectingTransport, PROSPECTING_CHANNEL_CODES, PROSPECTING_SESSION_COLUMNS } from "@/lib/channels/prospecting";
 
 import { FOLLOWUP_FLOW_NAME, FOLLOWUP_MESSAGE, SARAH_STAGE_NAME } from "./config";
 
@@ -23,44 +24,14 @@ interface QueueRow {
   metadata?: Record<string, unknown> | null;
 }
 
+export { contactIdentityFromPhoneCheck } from "@/lib/channels/prospecting";
+export { contactSourceMetadataWithChannelLid as contactSourceMetadataWithWaLid } from "@/lib/channels/prospecting";
+
 export interface DispatchResult {
   queueId: string;
   outcome: "sent" | "held" | "cancelled" | "failed";
   messageId?: string;
   reason?: string;
-}
-
-export function contactIdentityFromPhoneCheck(
-  result: { numberExists: boolean; chatId: string | null; pn: string | null },
-  fallbackPhone: string,
-): { phoneNumber: string; waLid: string | null } | null {
-  if (!result.numberExists) return null;
-  const fallbackDigits = fallbackPhone.replace(/\D/g, "");
-  const pnDigits = (result.pn ?? "").split("@")[0]?.replace(/\D/g, "") ?? "";
-  const chatPhoneDigits = result.chatId?.endsWith("@c.us")
-    ? result.chatId.slice(0, -5).replace(/\D/g, "")
-    : "";
-  const phoneDigits =
-    pnDigits.length >= 8
-      ? pnDigits
-      : chatPhoneDigits.length >= 8
-        ? chatPhoneDigits
-        : fallbackDigits;
-  if (phoneDigits.length < 8) return null;
-  const waLid = result.chatId?.endsWith("@lid")
-    ? result.chatId.slice(0, -4).replace(/\D/g, "") || null
-    : null;
-  return { phoneNumber: `+${phoneDigits}`, waLid };
-}
-
-export function contactSourceMetadataWithWaLid(
-  current: unknown,
-  waLid: string | null,
-): Record<string, unknown> {
-  const next = { ...((current ?? {}) as Record<string, unknown>) };
-  if (waLid) next.waha_lid = `${waLid}@lid`;
-  else delete next.waha_lid;
-  return next;
 }
 
 async function recordPhoneVerification(
@@ -105,17 +76,13 @@ async function cancel(db: SupabaseClient, row: QueueRow, reason: string): Promis
 function holdDelayFromTimelock(timeEnforcementEnds: string | null): number {
   const endsAt = timeEnforcementEnds ? Date.parse(timeEnforcementEnds) : Number.NaN;
   if (Number.isFinite(endsAt)) {
-    // Give WAHA a one-minute settling buffer, without holding a lead forever
+    // Give the provider a one-minute settling buffer, without holding a lead forever
     // when a provider returns a malformed far-future date.
     return Math.max(10 * 60_000, Math.min(24 * 60 * 60_000, endsAt - Date.now() + 60_000));
   }
-  // WAHA may return 463 before its timelock endpoint exposes an expiry. Do not
+  // the channel may return 463 before its timelock endpoint exposes an expiry. Do not
   // hammer the account in that case; the regular scheduler will resume later.
   return 4 * 60 * 60_000;
-}
-
-function isWahaReachoutTimelock(detail: string | null | undefined): boolean {
-  return /(?:\b463\b|reachout\s+timelock)/i.test(detail ?? "");
 }
 
 async function hold(
@@ -244,7 +211,7 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
       .maybeSingle(),
     db
       .from("channel_sessions")
-      .select("status, provider, waha_session_name")
+      .select(PROSPECTING_SESSION_COLUMNS)
       .eq("organization_id", row.organization_id)
       .eq("id", row.channel_session_id)
       .maybeSingle(),
@@ -258,21 +225,21 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
   if (session.status !== "WORKING") return hold(db, row, "channel_session_not_working");
 
   // A WORKING session does not mean WhatsApp is accepting new conversations.
-  // Query WAHA before creating any outbound CRM message so a temporary 463
+  // Query the channel before creating any outbound CRM message so a temporary 463
   // restriction preserves the lead instead of generating a red failure.
-  if (session.provider === "waha" && session.waha_session_name) {
-    const waha = getWahaClient();
-    if (!waha) return hold(db, row, "waha_not_configured");
+  const transport = prospectingTransport(session);
+  if (transport?.sessionRef) {
+    if (!transport.client) return hold(db, row, PROSPECTING_CHANNEL_CODES.notConfigured);
     try {
-      const timelock = await waha.getReachoutTimelock(session.waha_session_name);
+      const timelock = await transport.client.getReachoutTimelock(transport.sessionRef);
       if (timelock.isActive) {
-        return hold(db, row, "waha_reachout_timelock", {
+        return hold(db, row, PROSPECTING_CHANNEL_CODES.timelock, {
           delayMs: holdDelayFromTimelock(timelock.timeEnforcementEnds),
           errorMessage: "O WhatsApp pausou temporariamente novas conversas deste número.",
         });
       }
     } catch {
-      // The endpoint is a preflight only: a transient WAHA status failure must
+      // The endpoint is a preflight only: a transient channel status failure must
       // not block established conversations or turn into a false restriction.
     }
   }
@@ -289,13 +256,12 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
     return { queueId: row.id, outcome: "failed", reason: existing.error_code ?? "message_failed" };
   }
 
-  if (row.kind === "opening" && session.provider === "waha") {
-    if (!contact.phone_number || !session.waha_session_name)
+  if (row.kind === "opening" && transport) {
+    if (!contact.phone_number || !transport.sessionRef)
       return cancel(db, row, "phone_or_session_missing");
-    const waha = getWahaClient();
-    if (!waha) return hold(db, row, "waha_not_configured");
+    if (!transport.client) return hold(db, row, PROSPECTING_CHANNEL_CODES.notConfigured);
     try {
-      const checked = await waha.checkPhoneExists(session.waha_session_name, contact.phone_number);
+      const checked = await transport.client.checkPhoneExists(transport.sessionRef, contact.phone_number);
       const identity = contactIdentityFromPhoneCheck(checked, contact.phone_number);
       if (!identity) {
         await recordPhoneVerification(db, row, "not_whatsapp");
@@ -305,7 +271,7 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
         .from("contacts")
         .update({
           phone_number: identity.phoneNumber,
-          source_metadata: contactSourceMetadataWithWaLid(
+          source_metadata: contactSourceMetadataWithChannelLid(
             contact.source_metadata,
             identity.waLid,
           ),
@@ -319,13 +285,13 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
     } catch (error) {
       await recordPhoneVerification(db, row, "check_failed");
       const detail = error instanceof Error ? error.message.slice(0, 240) : "unknown";
-      if (isWahaReachoutTimelock(detail)) {
-        return hold(db, row, "waha_reachout_timelock", {
+      if (isReachoutTimelock(detail)) {
+        return hold(db, row, PROSPECTING_CHANNEL_CODES.timelock, {
           delayMs: holdDelayFromTimelock(null),
           errorMessage: "O WhatsApp recusou temporariamente novas conversas (código 463).",
         });
       }
-      return hold(db, row, "waha_phone_check_failed", { errorMessage: detail });
+      return hold(db, row, PROSPECTING_CHANNEL_CODES.phoneCheckFailed, { errorMessage: detail });
     }
   }
 
@@ -352,8 +318,8 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
     if (message.status === "sent") return onSent(db, row, message.id);
     if (message.status === "failed") {
       const detail = `${message.error_code ?? ""} ${message.error_message ?? ""}`;
-      if (isWahaReachoutTimelock(detail)) {
-        return hold(db, row, "waha_reachout_timelock", {
+      if (isReachoutTimelock(detail)) {
+        return hold(db, row, PROSPECTING_CHANNEL_CODES.timelock, {
           delayMs: holdDelayFromTimelock(null),
           errorMessage: "O WhatsApp recusou temporariamente novas conversas (código 463).",
         });
@@ -382,8 +348,8 @@ export async function dispatchQueueRow(db: SupabaseClient, row: QueueRow): Promi
   } catch (error) {
     if (error instanceof ApiError && error.status === 403) return cancel(db, row, "opt_out");
     const detail = error instanceof Error ? error.message.slice(0, 240) : "unknown";
-    if (isWahaReachoutTimelock(detail)) {
-      return hold(db, row, "waha_reachout_timelock", {
+    if (isReachoutTimelock(detail)) {
+      return hold(db, row, PROSPECTING_CHANNEL_CODES.timelock, {
         delayMs: holdDelayFromTimelock(null),
         errorMessage: "O WhatsApp recusou temporariamente novas conversas (código 463).",
       });

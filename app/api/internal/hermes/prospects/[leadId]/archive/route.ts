@@ -10,7 +10,7 @@
  *      `cancelled` com error_code=`placeholder_phone_archived`.
  *   2. Marca o lead com `prospecting_status=archived` em custom_fields.
  *   3. NÃO deleta contact/lead (mantém histórico).
- *   4. NÃO envia WAHA.
+ *   4. NÃO envia mensagens.
  *   5. Emite evento `prospect_archived_placeholder_phone` no event_log.
  *
  * Auth: bearer HERMES_API_TOKEN.

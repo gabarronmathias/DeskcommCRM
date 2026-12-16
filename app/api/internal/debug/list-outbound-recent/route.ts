@@ -2,7 +2,7 @@
  * GET /api/internal/debug/list-outbound-recent?since=YYYY-MM-DD&limit=50
  *
  * ONE-SHOT para o Mavis inspecionar mensagens OUTBOUND recentes (enviadas)
- * via WAHA, com join de contact/lead. Usado para auditar quem recebeu o quê
+ * via o canal, com join de contact/lead. Usado para auditar quem recebeu o quê
  * e em que momento.
  *
  * Auth: `INTERNAL_CRON_SECRET` (Bearer ou x-cron-secret).

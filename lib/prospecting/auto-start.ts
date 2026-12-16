@@ -17,7 +17,7 @@ export type ConnectionCampaignResult = {
 
 /**
  * Starts one safe prospecting dispatch when a WhatsApp session becomes WORKING.
- * The queue claim remains the concurrency/idempotency boundary; repeated WAHA
+ * The queue claim remains the concurrency/idempotency boundary; repeated channel
  * status events therefore cannot send the same row twice.
  */
 export async function dispatchProspectingOnConnection(
@@ -64,7 +64,7 @@ export async function dispatchProspectingOnConnection(
  *
  * The daily limit counts only messages actually sent: a number without
  * WhatsApp is cancelled and the next lead is considered. A transport problem
- * stops the batch immediately, so an unhealthy WAHA session cannot consume
+ * stops the batch immediately, so an unhealthy channel session cannot consume
  * the rest of the prospecting queue.
  */
 export async function dispatchProspectingCampaignOnConnection(

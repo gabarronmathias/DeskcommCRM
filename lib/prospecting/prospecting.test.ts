@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { PHONE_IDENTITY_METADATA_KEY } from "@/lib/channels/prospecting";
 import { pediuOptOut } from "@/lib/channels/pos-entrada";
 import {
   FOLLOWUP_MESSAGE,
@@ -132,11 +133,11 @@ describe("prospecção foodservice", () => {
   it("grava o LID na origem da coluna calculada do contato", () => {
     expect(contactSourceMetadataWithWaLid({ source: "spreadsheet" }, "987654321")).toEqual({
       source: "spreadsheet",
-      waha_lid: "987654321@lid",
+      [PHONE_IDENTITY_METADATA_KEY]: "987654321@lid",
     });
     expect(
       contactSourceMetadataWithWaLid(
-        { source: "spreadsheet", waha_lid: "stale@lid" },
+        { source: "spreadsheet", [PHONE_IDENTITY_METADATA_KEY]: "stale@lid" },
         null,
       ),
     ).toEqual({ source: "spreadsheet" });

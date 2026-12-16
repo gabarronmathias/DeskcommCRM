@@ -2,7 +2,7 @@
  * POST /api/internal/hermes/phone-check
  *
  * Operação ADMINISTRATIVA do Hermes. Confirma se um telefone tem WhatsApp
- * ativo, via checkPhoneExists do cliente WAHA oficial.
+ * ativo, via verificação do canal.
  *
  * NÃO envia mensagem. Apenas verifica.
  *
@@ -12,14 +12,15 @@
  *   { phone: "5512..." | "(12) 9xxxx-xxxx" | "+55 12 ...", session?: string }
  *
  * Resposta 200:
- *   { data: { numberExists, chatId, pn, phoneNormalized, source: "waha" } }
+ *   { data: { numberExists, chatId, pn, phoneNormalized, source: identificador do canal } }
  */
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 import { fail, ok } from "@/lib/api/wrappers";
 import { env } from "@/lib/env";
-import { getWahaClient } from "@/lib/waha/client";
+import { defaultPhoneVerifier, LEGACY_CHANNEL_KEY, PHONE_CHECK_UNAVAILABLE_MESSAGE,
+  PROSPECTING_CHANNEL_CODES } from "@/lib/channels/prospecting";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -71,24 +72,24 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const waha = getWahaClient();
-    if (!waha) {
-      return fail("waha_not_configured", "WAHA_API_BASE_URL/KEY ausentes em producao", 503, { requestId });
+    const verifier = defaultPhoneVerifier();
+    if (!verifier) {
+      return fail(PROSPECTING_CHANNEL_CODES.notConfigured, PHONE_CHECK_UNAVAILABLE_MESSAGE, 503, { requestId });
     }
-    const result = await waha.checkPhoneExists(session, normalized);
+    const result = await verifier.checkPhoneExists(session, normalized);
     return ok(
       {
         numberExists: result.numberExists,
         chatId: result.chatId,
         pn: result.pn,
         phoneNormalized: normalized,
-        source: "waha",
+        source: LEGACY_CHANNEL_KEY,
         session,
       },
       { requestId },
     );
   } catch (err) {
-    const message = err instanceof Error ? err.message : "waha_check_failed";
-    return fail("waha_check_failed", message, 502, { requestId, details: { phoneNormalized: normalized, session } });
+    const message = err instanceof Error ? err.message : PROSPECTING_CHANNEL_CODES.checkFailed;
+    return fail(PROSPECTING_CHANNEL_CODES.checkFailed, message, 502, { requestId, details: { phoneNormalized: normalized, session } });
   }
 }
