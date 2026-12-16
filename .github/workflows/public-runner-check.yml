@@ -1,0 +1,15 @@
+name: Public standard runner check
+on:
+  push:
+    branches: [codex/public-runner-check-20261216]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify Linux runner
+        run: |
+          test "$(uname -s)" = Linux
+          uname -m
+          echo "Standard public Linux runner available"
