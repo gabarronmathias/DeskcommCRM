@@ -8904,24 +8904,7 @@ create policy prospecting_outbound_manager_write on public.prospecting_outbound_
   with check (public.fn_role_at_least(organization_id, 'manager') or public.fn_is_platform_admin());
 revoke all on public.prospecting_outbound_queue from anon;
 
-create or replace function public.fn_claim_prospecting_outbound(p_org uuid, p_limit integer default 1)
-returns setof public.prospecting_outbound_queue
-language sql volatile security definer set search_path to 'public', 'pg_temp'
-as $$
-  with candidates as (
-    select q.id from public.prospecting_outbound_queue q
-     where q.organization_id = p_org and q.status = 'pending' and q.scheduled_for <= now()
-     order by q.scheduled_for, q.created_at
-     limit greatest(1, least(coalesce(p_limit, 1), 20))
-     for update skip locked
-  )
-  update public.prospecting_outbound_queue q
-     set status = 'processing', claimed_at = now(), attempts = q.attempts + 1, updated_at = now()
-   where q.id in (select id from candidates)
-  returning q.*;
-$$;
-revoke execute on function public.fn_claim_prospecting_outbound(uuid, integer) from public, anon, authenticated;
-grant execute on function public.fn_claim_prospecting_outbound(uuid, integer) to service_role;
+-- A assinatura atual de claim com campanha é instalada no apêndice 20260904000000.
 
 create or replace function public.fn_cancel_prospecting_followup_on_inbound()
 returns trigger language plpgsql security definer set search_path to 'public', 'pg_temp'
@@ -12466,7 +12449,9 @@ alter table public.orders
     'nuvemshop'::text,
     'vtex'::text,
     'shopify'::text,
-    'deskcomm_food'::text
+    'deskcomm_food'::text,
+    'gm_crm_food'::text,
+    'athos'::text
   ]));
 
 create unique index if not exists orders_id_org_uq
@@ -15847,19 +15832,220 @@ alter table public.food_order_items
   add column if not exists external_product_id text,
   add column if not exists external_sku text;
 
-alter table public.orders
-  drop constraint if exists orders_external_provider_check;
+-- Vocabulário final já aplicado no bloco anterior.
 
-alter table public.orders
-  add constraint orders_external_provider_check
-  check (external_provider = any (array[
-    'nuvemshop'::text,
-    'vtex'::text,
-    'shopify'::text,
-    'deskcomm_food'::text,
-    'gm_crm_food'::text,
-    'athos'::text
-  ]));
+
+-- ---- 20260904000000_prospecting_campaign_filter ----
+-- Filtro de campanha na fila de prospecção outbound.
+--
+-- Contexto: a fila herdada do foodservice foi preenchida com leads de
+-- openstreetmap antes de existir a campanha curada `gb-foodservice-sjc-2026-09`
+-- (enviada para Casa Faísca no smoke test). Sem um discriminador de campanha,
+-- o claim da RPC pega o mais antigo entre todos os `status='pending'`,
+-- incluindo os 12 OSM legados.
+--
+-- Solução: o claim aceita um `p_campaign` opcional. Quando fornecido, só
+-- considera rows onde `metadata->>'campaign' = p_campaign`. Quando nulo,
+-- mantém o comportamento legado (claim cego). Os 12 OSM são marcados com
+-- `metadata.campaign = 'gb-osm-archive-2026-08'` por uma migration/rota
+-- separada — preservados para auditoria, inelegíveis para a campanha atual.
+--
+-- A função de opt-out e a de cancel de followup por inbound passam a cobrir
+-- `manual_curated` além de `google_places` (paridade de tratamento entre as
+-- duas fontes curadas de prospecção outbound).
+
+-- Remove a assinatura antiga para evitar ambiguidade com o argumento opcional.
+drop function if exists public.fn_claim_prospecting_outbound(uuid, integer);
+
+create or replace function public.fn_claim_prospecting_outbound(
+  p_org uuid,
+  p_limit integer default 1,
+  p_campaign text default null
+)
+returns setof public.prospecting_outbound_queue
+language sql
+volatile
+security definer
+set search_path to 'public', 'pg_temp'
+as $
+  with candidates as (
+    select q.id
+      from public.prospecting_outbound_queue q
+     where q.organization_id = p_org
+       and q.status = 'pending'
+       and q.scheduled_for <= now()
+       and (p_campaign is null or q.metadata->>'campaign' = p_campaign)
+     order by q.scheduled_for, q.created_at
+     limit greatest(1, least(coalesce(p_limit, 1), 20))
+     for update skip locked
+  )
+  update public.prospecting_outbound_queue q
+     set status = 'processing', claimed_at = now(),
+         attempts = q.attempts + 1, updated_at = now()
+   where q.id in (select id from candidates)
+  returning q.*;
+$;
+
+revoke execute on function public.fn_claim_prospecting_outbound(uuid, integer, text)
+  from public, anon, authenticated;
+grant execute on function public.fn_claim_prospecting_outbound(uuid, integer, text)
+  to service_role;
+
+-- Paridade manual_curated na função de cancel de followup por inbound.
+create or replace function public.fn_cancel_prospecting_followup_on_inbound()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $
+begin
+  if new.direction = 'inbound' then
+    update public.prospecting_outbound_queue
+       set status = 'cancelled', error_code = 'replied',
+           error_message = null, updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.contact_id
+       and kind = 'followup'
+       and status in ('pending', 'processing');
+
+    update public.crm_leads
+       set custom_fields = jsonb_set(
+             jsonb_set(coalesce(custom_fields, '{}'::jsonb),
+                       '{last_reply_at}',
+                       to_jsonb(coalesce(new.sent_at, now())), true),
+             '{next_followup_at}', 'null'::jsonb, true
+           ),
+           last_activity_at = coalesce(new.sent_at, now()),
+           updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.contact_id
+       and source in ('google_places', 'manual_curated');
+
+    insert into public.crm_lead_activities
+      (organization_id, lead_id, contact_id, source_module, source_id, type, payload, metadata, performed_at)
+    select l.organization_id, l.id, l.contact_id, 'prospecting', new.id,
+           'prospecting_reply_received',
+           jsonb_build_object('conversation_id', new.conversation_id, 'message_id', new.id),
+           jsonb_build_object('source', l.source, 'outcome', 'followup_cancelled'),
+           coalesce(new.sent_at, now())
+      from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.contact_id
+       and l.source in ('google_places', 'manual_curated');
+  end if;
+  return new;
+end;
+$;
+
+-- Paridade manual_curated no opt-out.
+create or replace function public.fn_apply_prospecting_opt_out()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $
+begin
+  if new.is_blocked and not old.is_blocked and exists (
+    select 1 from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.id
+       and l.source in ('google_places', 'manual_curated')
+  ) then
+    update public.contacts
+       set tags = array(select distinct x from unnest(coalesce(tags, '{}'::text[]) || array['nao-contatar']) x),
+           updated_at = now()
+     where id = new.id and organization_id = new.organization_id;
+
+    update public.crm_leads
+       set tags = array(select distinct x from unnest(coalesce(tags, '{}'::text[]) || array['nao-contatar']) x),
+           custom_fields = jsonb_set(
+             jsonb_set(coalesce(custom_fields, '{}'::jsonb),
+                       '{opt_out}', 'true'::jsonb, true),
+             '{next_followup_at}', 'null'::jsonb, true
+           ),
+           updated_at = now()
+     where organization_id = new.organization_id and contact_id = new.id;
+
+    update public.prospecting_outbound_queue
+       set status = 'cancelled', error_code = 'opt_out',
+           error_message = null, updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.id
+       and status in ('pending', 'processing');
+
+    update public.followup_enrollments
+       set status = 'cancelled', outcome = 'opted_out',
+           cancel_reason = 'contact_is_blocked',
+           next_eval_at = null, claimed_until = null,
+           completed_at = now(), updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.id
+       and status in ('active', 'waiting_reply', 'paused_handoff', 'paused_manual');
+
+    insert into public.crm_lead_activities
+      (organization_id, lead_id, contact_id, source_module, type, payload, metadata)
+    select l.organization_id, l.id, l.contact_id, 'prospecting', 'prospecting_opt_out',
+           jsonb_build_object('reason', 'explicit_do_not_contact'),
+           jsonb_build_object('source', l.source, 'outcome', 'automations_cancelled')
+      from public.crm_leads l
+     where l.organization_id = new.organization_id
+       and l.contact_id = new.id
+       and l.source in ('google_places', 'manual_curated');
+  end if;
+  return new;
+end;
+$;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20260904130000_pause_480graus_revert_paizzani ----
+-- Migration histórica de dados específicos; não reaplicar em instalações novas.
+
+-- ---- 20260904130001_cleanup_hermes_e2e_fixtures ----
+-- Limpeza histórica de fixtures; não reaplicar em instalações novas.
+
+-- ---- 20260905173000_command_center_controls ----
+-- Migration 20260905173000 — GB Command Center: controles operacionais
+-- Cria tabela singleton (1 linha por org) com flags de pausa.
+-- O dispatcher consulta ANTES de cada envio. NAO bypassa regras (campaign,
+-- business hours, daily limit, checkPhoneExists continuam hard).
+--
+-- Observacao: usa os helpers RLS ja existentes neste banco:
+-- fn_user_org_ids(), fn_is_platform_admin() e fn_role_at_least().
+
+CREATE TABLE IF NOT EXISTS public.command_center_state (
+  organization_id uuid PRIMARY KEY REFERENCES public.organizations(id) ON DELETE CASCADE,
+  prospecting_paused boolean NOT NULL DEFAULT false,
+  outbound_paused boolean NOT NULL DEFAULT false,
+  emergency_stop boolean NOT NULL DEFAULT false,
+  paused_by uuid REFERENCES auth.users(id),
+  paused_reason text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.command_center_state IS
+  'Estado operacional da GB Command Center. 1 linha por org. Flags de pausa: se true, dispatcher no-op.';
+
+ALTER TABLE public.command_center_state ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS command_center_state_select ON public.command_center_state;
+CREATE POLICY command_center_state_select ON public.command_center_state
+  FOR SELECT USING (
+    organization_id IN (SELECT public.fn_user_org_ids())
+    OR public.fn_is_platform_admin()
+  );
+
+DROP POLICY IF EXISTS command_center_state_update ON public.command_center_state;
+CREATE POLICY command_center_state_update ON public.command_center_state
+  FOR UPDATE USING (
+    public.fn_role_at_least(organization_id, 'manager')
+    OR public.fn_is_platform_admin()
+  )
+  WITH CHECK (
+    public.fn_role_at_least(organization_id, 'manager')
+    OR public.fn_is_platform_admin()
+  );
+
 
 -- O dump concede EXECUTE em funções novas a anon por default. Como o baseline
 -- cresce por apêndice, este fechamento precisa permanecer depois de TODA DDL

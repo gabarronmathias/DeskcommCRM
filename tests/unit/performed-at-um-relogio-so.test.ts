@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -48,25 +47,20 @@ const PASTAS = ["lib", "app", "hooks", "components"];
 const MARCAS = ["crm_lead_activities", "emitLeadActivity", "buildLeadActivityRow"];
 
 function arquivosQueEscrevemAtividade(): string[] {
-  const achados = new Set<string>();
-  for (const marca of MARCAS) {
-    let saida = "";
-    try {
-      saida = execFileSync(
-        "rg",
-        ["-l", "-g", "*.ts", "-g", "*.tsx", marca, ...PASTAS],
-        { cwd: RAIZ, encoding: "utf8" },
-      );
-    } catch {
-      // `rg` sai com 1 quando não acha nada, e o `execFileSync` LANÇA. Sem
-      // este catch, a sabotagem da varredura vazia derrubava o arquivo inteiro
-      // com "Command failed" e nem chegava na guarda — o teste não passava por
-      // vacuidade, ele simplesmente NÃO RODAVA, que é igualmente cego.
-      saida = "";
+  const achados: string[] = [];
+  function visitar(diretorio: string) {
+    for (const entrada of readdirSync(path.join(RAIZ, diretorio), { withFileTypes: true })) {
+      const rel = path.join(diretorio, entrada.name);
+      if (entrada.isDirectory() && !entrada.name.startsWith(".") && entrada.name !== "node_modules") {
+        visitar(rel);
+      } else if (entrada.isFile() && /\.tsx?$/.test(entrada.name)) {
+        const fonte = readFileSync(path.join(RAIZ, rel), "utf8");
+        if (MARCAS.some((marca) => fonte.includes(marca))) achados.push(rel);
+      }
     }
-    for (const a of saida.split("\n").filter(Boolean)) achados.add(a);
   }
-  return [...achados].sort();
+  for (const pasta of PASTAS) visitar(pasta);
+  return achados.sort();
 }
 
 describe("performed_at vem de UM relógio só (o do banco)", () => {

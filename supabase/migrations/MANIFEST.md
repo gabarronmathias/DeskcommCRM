@@ -212,6 +212,11 @@ aplica.
 | `20260818101652` | `0173_foodservice_reconnect_publish_any_prompt_normalization` | Normaliza publicação/reconexão para agentes com prompts válidos. |
 | `20260818125500` | `0174_auto_route_sarah_to_working_whatsapp` | Cria ou repara, de forma idempotente, o router `Sarah • automático` para sessões WhatsApp WORKING e para Sarah publicada posteriormente. |
 | `20260821103000` | `0175_food_read_functions_stable` | Declara como `STABLE` as RPCs foodservice estritamente de leitura e remove o catálogo `SECURITY DEFINER` da chave anônima; a rota pública passa a ser a fronteira única via service role. |
+| `20260904000000` | `prospecting_campaign_filter` | Filtro de campanha no claim e paridade de opt-out para fontes curadas. |
+| `20260904130000` | `pause_480graus_revert_paizzani` | Correção histórica do estado de campanhas específicas. |
+| `20260904130001` | `cleanup_hermes_e2e_fixtures` | Limpeza histórica de fixtures Hermes. |
+| `20260905173000` | `command_center_controls` | Controles de pausa do Command Center com RLS. |
+| `20260928150000` | `0182_athos_order_projection_schema_repair` | Reparo da projeção de pedidos Athos. |
 
 ## Reproducibility
 
