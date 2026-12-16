@@ -15836,6 +15836,9 @@ alter table public.food_order_items
 
 
 -- ---- 20260904000000_prospecting_campaign_filter ----
+-- Remove a assinatura antiga para evitar ambiguidade.
+drop function if exists public.fn_claim_prospecting_outbound(uuid, integer);
+
 -- Filtro de campanha na fila de prospecção outbound.
 --
 -- Contexto: a fila herdada do foodservice foi preenchida com leads de
@@ -15854,9 +15857,6 @@ alter table public.food_order_items
 -- `manual_curated` além de `google_places` (paridade de tratamento entre as
 -- duas fontes curadas de prospecção outbound).
 
--- Remove a assinatura antiga para evitar ambiguidade com o argumento opcional.
-drop function if exists public.fn_claim_prospecting_outbound(uuid, integer);
-
 create or replace function public.fn_claim_prospecting_outbound(
   p_org uuid,
   p_limit integer default 1,
@@ -15867,7 +15867,7 @@ language sql
 volatile
 security definer
 set search_path to 'public', 'pg_temp'
-as $
+as $$
   with candidates as (
     select q.id
       from public.prospecting_outbound_queue q
@@ -15884,7 +15884,7 @@ as $
          attempts = q.attempts + 1, updated_at = now()
    where q.id in (select id from candidates)
   returning q.*;
-$;
+$$;
 
 revoke execute on function public.fn_claim_prospecting_outbound(uuid, integer, text)
   from public, anon, authenticated;
@@ -15897,7 +15897,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $
+as $$
 begin
   if new.direction = 'inbound' then
     update public.prospecting_outbound_queue
@@ -15935,7 +15935,7 @@ begin
   end if;
   return new;
 end;
-$;
+$$;
 
 -- Paridade manual_curated no opt-out.
 create or replace function public.fn_apply_prospecting_opt_out()
@@ -15943,7 +15943,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $
+as $$
 begin
   if new.is_blocked and not old.is_blocked and exists (
     select 1 from public.crm_leads l
@@ -15994,7 +15994,7 @@ begin
   end if;
   return new;
 end;
-$;
+$$;
 
 notify pgrst, 'reload schema';
 
