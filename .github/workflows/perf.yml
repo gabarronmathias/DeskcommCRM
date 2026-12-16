@@ -6,11 +6,21 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: perf-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    uses: ./.github/workflows/change-scope.yml
   build-and-size:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.documentation_only != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Validate change scope
+        run: test "${{ needs.scope.result }}" = success
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v6

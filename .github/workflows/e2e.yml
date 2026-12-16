@@ -21,8 +21,16 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: e2e-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    uses: ./.github/workflows/change-scope.yml
   e2e:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.documentation_only != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # ─────────────────────────────────────────────────────────────────────────
@@ -155,6 +163,8 @@ jobs:
       FORA_DO_CI: >-
         vps-fresh-onboarding.spec.ts
     steps:
+      - name: Validate change scope
+        run: test "${{ needs.scope.result }}" = success
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v6
@@ -405,4 +415,4 @@ jobs:
           path: |
             playwright-report/
             test-results/
-          retention-days: 7
+          retention-days: 3

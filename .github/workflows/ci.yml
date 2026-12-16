@@ -5,11 +5,21 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    uses: ./.github/workflows/change-scope.yml
   verify:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.documentation_only != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Validate change scope
+        run: test "${{ needs.scope.result }}" = success
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v6
@@ -57,9 +67,13 @@ jobs:
   # tests/invariants/** contra ele. Invocar via `pnpm test:db` é o que põe
   # node_modules/.bin no PATH que o script herda para chamar `vitest`.
   invariants:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.documentation_only != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Validate change scope
+        run: test "${{ needs.scope.result }}" = success
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v6
