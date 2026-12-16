@@ -1,15 +1,34 @@
-name: Public standard runner check
+name: Public baseline Linux validation
 on:
   push:
     branches: [codex/public-runner-check-20261216]
-permissions: {}
+    paths: [.github/workflows/public-runner-check.yml]
+permissions:
+  contents: read
 jobs:
-  check:
+  validate-public-baseline:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 45
     steps:
-      - name: Verify Linux runner
-        run: |
-          test "$(uname -s)" = Linux
-          uname -m
-          echo "Standard public Linux runner available"
+      - uses: actions/checkout@v4
+        with:
+          ref: 536e4ab51791cbb452350e787268e2a188365f7d
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install public dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Lint
+        run: pnpm lint
+      - name: Public unit regressions
+        run: pnpm test:unit
+        env:
+          SENTRY_DSN: "off"
+      - name: Build public Linux image without publishing
+        run: docker build --build-arg APP_VERSION=public-baseline -t deskcomm-public-validation .
