@@ -32,6 +32,11 @@ concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
 env:
   REGISTRY: ghcr.io
 
@@ -41,7 +46,7 @@ jobs:
   publication-gate:
     needs: scope
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       actions: read
       contents: read
@@ -56,7 +61,7 @@ jobs:
                 process.env.DOCUMENTATION_ONLY === 'true') return;
             // Publication requires successful checks for the exact commit.
             // A tag or manual dispatch without matching CI must fail closed.
-            for (let attempt = 0; attempt < 60; attempt++) {
+            for (let attempt = 0; attempt < 180; attempt++) {
               let approved = true;
               for (const workflow of ['ci.yml', 'e2e.yml', 'perf.yml']) {
                 const {data} = await github.rest.actions.listWorkflowRuns({
@@ -66,7 +71,22 @@ jobs:
                   r.head_sha === context.sha && r.head_repository?.full_name ===
                     context.payload.repository.full_name &&
                   (r.event === 'push' || r.event === 'pull_request'));
-                if (!runs.some(r => r.status === 'completed' && r.conclusion === 'success')) {
+                const successful = runs.filter(r => r.status === 'completed' &&
+                  r.conclusion === 'success' && (context.eventName !== 'push' ||
+                    (r.event === 'push' && r.head_branch === 'main')));
+                const expected = workflow === 'ci.yml' ? ['verify', 'invariants'] :
+                  workflow === 'e2e.yml' ? ['e2e'] : ['build-and-size'];
+                let passed = false;
+                for (const run of successful) {
+                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                    ...context.repo, run_id: run.id, per_page: 100
+                  });
+                  if (expected.every(name => jobs.some(job =>
+                    job.name === name && job.conclusion === 'success'))) {
+                    passed = true; break;
+                  }
+                }
+                if (!passed) {
                   approved = false;
                   if (runs.some(r => r.status === 'completed' && r.conclusion === 'failure')) {
                     core.setFailed(workflow + ' failed for this commit'); return;
