@@ -34,3 +34,10 @@ jobs:
           node-version: 22
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:db
+  linux-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build public app image without publishing
+        run: docker build --platform linux/amd64 --file Dockerfile --tag public-baseline-check .
