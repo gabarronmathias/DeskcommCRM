@@ -56,24 +56,28 @@ jobs:
           DOCUMENTATION_ONLY: ${{ needs.scope.outputs.documentation_only }}
         with:
           script: |
-            if (context.eventName === 'pull_request') return;
+            if (context.eventName === 'pull_request' &&
+                process.env.DOCUMENTATION_ONLY === 'true') return;
             if (context.eventName === 'push' && context.ref === 'refs/heads/main' &&
                 process.env.DOCUMENTATION_ONLY === 'true') return;
-            // Publication requires successful checks for the exact commit.
+            const sha = context.eventName === 'pull_request'
+              ? context.payload.pull_request.head.sha : context.sha;
+            // Builds and publication require successful checks for the exact commit.
             // A tag or manual dispatch without matching CI must fail closed.
             for (let attempt = 0; attempt < 180; attempt++) {
               let approved = true;
               for (const workflow of ['ci.yml', 'e2e.yml', 'perf.yml']) {
                 const {data} = await github.rest.actions.listWorkflowRuns({
-                  ...context.repo, workflow_id: workflow, head_sha: context.sha, per_page: 100
+                  ...context.repo, workflow_id: workflow, head_sha: sha, per_page: 100
                 });
                 const runs = data.workflow_runs.filter(r =>
-                  r.head_sha === context.sha && r.head_repository?.full_name ===
+                  r.head_sha === sha && r.head_repository?.full_name ===
                     context.payload.repository.full_name &&
                   (r.event === 'push' || r.event === 'pull_request'));
                 const successful = runs.filter(r => r.status === 'completed' &&
-                  r.conclusion === 'success' && (context.eventName !== 'push' ||
-                    (r.event === 'push' && r.head_branch === 'main')));
+                  r.conclusion === 'success' && (context.eventName === 'pull_request'
+                    ? r.event === 'pull_request'
+                    : r.event === 'push' && r.head_branch === 'main'));
                 const expected = workflow === 'ci.yml' ? ['verify', 'invariants'] :
                   workflow === 'e2e.yml' ? ['e2e'] : ['build-and-size'];
                 let passed = false;
@@ -88,8 +92,8 @@ jobs:
                 }
                 if (!passed) {
                   approved = false;
-                  if (runs.some(r => r.status === 'completed' && r.conclusion === 'failure')) {
-                    core.setFailed(workflow + ' failed for this commit'); return;
+                  if (runs.some(r => r.status === 'completed' && r.conclusion !== 'success')) {
+                    core.setFailed(workflow + ' did not pass for this commit'); return;
                   }
                 }
               }
