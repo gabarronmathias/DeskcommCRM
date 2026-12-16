@@ -25,10 +25,13 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
       - name: Lint
+        if: ${{ !cancelled() }}
         run: pnpm lint
       - name: Public unit regressions
+        if: ${{ !cancelled() }}
         run: pnpm test:unit
         env:
           SENTRY_DSN: "off"
       - name: Build public Linux image without publishing
+        if: ${{ !cancelled() }}
         run: docker build --build-arg APP_VERSION=public-baseline -t deskcomm-public-validation .
