@@ -5,7 +5,8 @@ import { fail, ok } from "@/lib/api/wrappers";
 import { loadAuthUser, resolveActiveOrg } from "@/lib/auth/server";
 import { activeCampaign, isWithinBusinessHours, loadProspectingConfig } from "@/lib/prospecting/config";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getWahaClient } from "@/lib/waha/client";
+import { channelNotWorkingMessage, commandCenterChannel, LEGACY_CHANNEL_KEY,
+  PROSPECTING_CHANNEL_CODES } from "@/lib/channels/prospecting";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -42,28 +43,13 @@ export async function GET(_req: NextRequest): Promise<Response> {
   const campaign = activeCampaign();
 
   let whatsappSession: { name: string; status: string; me_id: string | null; me_pushname: string | null } | null = null;
-  let wahaOk = false;
+  let channelOk = false;
   try {
-    const { data: cs } = await admin
-      .from("channel_sessions")
-      .select("id, provider, waha_session_name, status, phone_number, last_health_check_at, last_status_payload")
-      .eq("organization_id", org.orgId)
-      .eq("provider", "waha")
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (cs) {
-      const payload = cs["last_status_payload"] as { me_id?: string; me_pushname?: string } | null;
-      whatsappSession = {
-        name: String(cs["waha_session_name"] ?? ""),
-        status: String(cs["status"] ?? "unknown"),
-        me_id: payload?.me_id ?? null,
-        me_pushname: payload?.me_pushname ?? null,
-      };
-    }
-    wahaOk = !!getWahaClient() && whatsappSession?.status === "WORKING";
+    const channel = await commandCenterChannel(admin, org.orgId);
+    whatsappSession = channel.session;
+    channelOk = channel.configured;
   } catch {
-    wahaOk = false;
+    channelOk = false;
   }
 
   const { data: queueRows } = await admin
@@ -175,8 +161,8 @@ export async function GET(_req: NextRequest): Promise<Response> {
   if (whatsappSession && whatsappSession.status !== "WORKING") {
     alerts.push({
       level: "critical",
-      code: "waha_not_working",
-      message: `Sessao WAHA '${whatsappSession.name}' com status ${whatsappSession.status}.`,
+      code: PROSPECTING_CHANNEL_CODES.notWorking,
+      message: channelNotWorkingMessage(whatsappSession.name, whatsappSession.status),
       since: isoNow,
     });
   }
@@ -190,7 +176,8 @@ export async function GET(_req: NextRequest): Promise<Response> {
       org: { id: org.orgId, slug: "", name: org.name },
       services: {
         supabase: "online",
-        waha: wahaOk ? "online" : whatsappSession ? "degraded" : "offline",
+        [LEGACY_CHANNEL_KEY]: channelOk ? "online" : whatsappSession ? "degraded" : "offline",
+        whatsapp: channelOk ? "online" : whatsappSession ? "degraded" : "offline",
         vercel: process.env.VERCEL ? "online" : "not_configured",
         hermes: hermesStatus,
         scheduler: schedulerStatus,

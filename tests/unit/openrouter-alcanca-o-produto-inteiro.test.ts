@@ -21,13 +21,13 @@
  */
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   capacidadeEhConhecida,
   modelCapabilities,
 } from "@/lib/agent-engine/edge/llm/capabilities";
-import { llmEdgeConfigFromEnv } from "@/lib/agent-engine/edge/llm/credentials";
+import { llmEdgeConfigFromEnv, resolveOrgLlmConfig } from "@/lib/agent-engine/edge/llm/credentials";
 
 describe("a chave da OpenRouter chega ao seam", () => {
   it("llmEdgeConfigFromEnv carrega OPENROUTER_API_KEY", () => {
@@ -43,12 +43,21 @@ describe("a chave da OpenRouter chega ao seam", () => {
     expect(cfg.openrouterApiKey).toBeUndefined();
   });
 
-  it("o resolvedor tem o ramo de fallback para openrouter", () => {
-    // Comportamental seria melhor, mas `resolveOrgLlmConfig` exige `pg.Pool` e
-    // decifragem AES — está coberto no invariante com Postgres real. Aqui o
-    // alvo é a existência do RAMO, que é o que faltava.
-    const fonte = readFileSync("lib/agent-engine/edge/llm/credentials.ts", "utf8");
-    expect(fonte).toMatch(/provider === 'openrouter' && cfg\.openrouterApiKey/);
+  it("resolve a chave de instalação somente para o provider selecionado", async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ llm: { provider: "openrouter" } }] })
+      .mockResolvedValueOnce({ rows: [] });
+    const config = await resolveOrgLlmConfig({ query } as never, { openrouterApiKey: "test-key" }, "org-1");
+    expect(config).toMatchObject({ provider: "openrouter", apiKey: "test-key" });
+    expect(query.mock.calls[1]?.[1]).toEqual(["org-1", "openrouter"]);
+  });
+
+  it("rejeita a ausência de chave do provider selecionado", async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ llm: { provider: "openrouter" } }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await expect(resolveOrgLlmConfig({ query } as never, { openaiApiKey: "test-key" }, "org-1"))
+      .rejects.toThrow();
   });
 });
 

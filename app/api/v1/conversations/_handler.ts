@@ -85,7 +85,7 @@ type OutboundDeliveryRow = {
 };
 
 /**
- * "Sent" no WAHA significa apenas que o servidor aceitou a mensagem. Para a
+ * "Sent" no canal significa apenas que o servidor aceitou a mensagem. Para a
  * operação comercial, entrega real é somente `delivered` ou `read`.
  *
  * A classificação é feita pela ÚLTIMA tentativa outbound da conversa: uma

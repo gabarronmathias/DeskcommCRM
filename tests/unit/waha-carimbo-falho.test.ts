@@ -25,17 +25,23 @@ function adminQueFalhaEm(rpcQueFalha: string): {
   chamadas: Array<{ fn: string; args: Record<string, unknown> }>;
 } {
   const chamadas: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const consulta = () => {
+    const q = {
+      eq: () => q,
+      in: () => q,
+      order: () => q,
+      limit: () => q,
+      contains: async () => ({ error: null }),
+      maybeSingle: async () => ({ data: null, error: null }),
+    };
+    return q;
+  };
   const retornoDeTabela = {
     insert: () => ({
       select: () => ({ maybeSingle: async () => ({ data: { id: "msg-1" }, error: null }) }),
     }),
-    update: () => ({ eq: async () => ({ error: null }) }),
-    select: () => ({
-      eq: () => ({
-        maybeSingle: async () => ({ data: null, error: null }),
-        order: () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
-      }),
-    }),
+    update: () => consulta(),
+    select: () => consulta(),
   };
   const admin = {
     from: () => retornoDeTabela,
@@ -73,7 +79,7 @@ describe("carimbo da conversa que falha", () => {
 
     await dispatchWahaEvent(admin as never, SESSION as never, ENVELOPE, "req-1");
 
-    const aviso = chamadas.find((c) => c.fn === "emit_event");
+    const aviso = chamadas.find((c) => c.fn === "emit_event" && c.args.p_event_type === "whatsapp.conversation_mark_failed");
     expect(aviso, "nenhum emit_event foi chamado — a falha do carimbo sumiu").toBeDefined();
     expect(aviso!.args.p_event_type).toBe("whatsapp.conversation_mark_failed");
     expect(aviso!.args.p_entity_id).toBe("conversa-1");
@@ -88,7 +94,7 @@ describe("carimbo da conversa que falha", () => {
     const { admin, chamadas } = adminQueFalhaEm("fn_mark_conversation_message");
     await dispatchWahaEvent(admin as never, SESSION as never, ENVELOPE, "req-1");
 
-    const aviso = chamadas.find((c) => c.fn === "emit_event")!;
+    const aviso = chamadas.find((c) => c.fn === "emit_event" && c.args.p_event_type === "whatsapp.conversation_mark_failed")!;
     expect(JSON.stringify(aviso.args)).not.toContain("oi, tudo bem?");
   });
 

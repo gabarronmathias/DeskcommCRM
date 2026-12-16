@@ -7,7 +7,7 @@ import { activeCampaign, loadProspectingConfig } from "@/lib/prospecting/config"
 import { searchFoodservicePlaces } from "@/lib/prospecting/google-places";
 import { importProspect, targetOrganizationId } from "@/lib/prospecting/service";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getWahaClient } from "@/lib/waha/client";
+import { workingProspectingTransport, PROSPECTING_CHANNEL_CODES } from "@/lib/channels/prospecting";
 
 function intEnv(name: string, fallback: number, min: number, max: number): number {
   const raw = Number.parseInt(process.env[name] ?? "", 10);
@@ -69,20 +69,6 @@ async function runDispatch(db: SupabaseClient, organizationId: string): Promise<
 
 let discoveryCursor = 0;
 
-async function currentWorkingWahaSession(db: SupabaseClient, organizationId: string): Promise<string | null> {
-  const { data } = await db
-    .from("channel_sessions")
-    .select("waha_session_name")
-    .eq("organization_id", organizationId)
-    .eq("provider", "waha")
-    .eq("status", "WORKING")
-    .order("updated_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  const name = typeof data?.waha_session_name === "string" ? data.waha_session_name.trim() : "";
-  return name || null;
-}
-
 async function runDiscovery(db: SupabaseClient, organizationId: string): Promise<void> {
   if (!boolEnv("HERMES_DISCOVERY_ENABLED", true)) return;
 
@@ -100,13 +86,12 @@ async function runDiscovery(db: SupabaseClient, organizationId: string): Promise
     return;
   }
 
-  const waha = getWahaClient();
-  const session = await currentWorkingWahaSession(db, organizationId);
-  if (!waha || !session) {
-    log("warn", "Hermes discovery blocked: WAHA unavailable");
+  const transport = await workingProspectingTransport(db, organizationId);
+  if (!transport) {
+    log("warn", "Hermes discovery blocked: channel unavailable");
     await emitEvent(db, organizationId, "hermes.discovery_blocked", {
       started_at: startedAt,
-      reason: "waha_unavailable",
+      reason: PROSPECTING_CHANNEL_CODES.discoveryUnavailable,
       campaign,
     });
     return;
@@ -154,7 +139,7 @@ async function runDiscovery(db: SupabaseClient, organizationId: string): Promise
       for (const candidate of candidates) {
         if (created >= importLimit) break;
         try {
-          const check = await waha.checkPhoneExists(session, candidate.phoneRaw);
+          const check = await transport.client.checkPhoneExists(transport.sessionRef, candidate.phoneRaw);
           if (!check.numberExists) {
             noWhatsapp += 1;
             continue;

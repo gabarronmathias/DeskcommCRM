@@ -38,7 +38,9 @@ function bancoDeMentira(): Duplo {
     const q = {
       eq: () => q,
       in: () => q,
+      order: () => q,
       limit: () => q,
+      contains: async () => ({ error: null }),
       maybeSingle: async () => ({ data: null, error: null }),
     };
     return q;
@@ -46,6 +48,7 @@ function bancoDeMentira(): Duplo {
   const admin = {
     from: () => ({
       select: () => consulta(),
+      update: () => consulta(),
       insert: (linha: Record<string, unknown>) => ({
         select: () => ({
           maybeSingle: async () => {

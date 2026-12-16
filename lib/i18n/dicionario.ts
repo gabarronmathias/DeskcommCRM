@@ -39,6 +39,7 @@ export const DICIONARIO: Traducoes = {
   "Agente de IA": { es: "Agente de IA" },
   Canais: { es: "Canales" },
   Análise: { es: "Análisis" },
+  "Command Center": { es: "Centro de control" },
   Organização: { es: "Organización" },
 
   // ─── Navegação (a barra lateral, presente em toda tela) ───

@@ -178,9 +178,9 @@ export function CommandCenter({ orgId, orgName }: { orgId: string; orgName: stri
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {[
             { k: "Hermes", v: snap?.services["hermes"] },
-            { k: "Sarah WhatsApp", v: snap?.services["waha"] },
+            { k: "Sarah WhatsApp", v: snap?.services["whatsapp"] },
             { k: "Sarah Voice", v: snap?.services["voice"] },
-            { k: "WAHA", v: snap?.whatsapp?.session?.status },
+            { k: "Canal WhatsApp", v: snap?.whatsapp?.session?.status },
             { k: "CRM / Supabase", v: snap?.services["supabase"] },
             { k: "Database", v: snap?.services["supabase"] },
           ].map((s) => (
@@ -296,7 +296,7 @@ export function CommandCenter({ orgId, orgName }: { orgId: string; orgName: stri
         <h2 className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">Sarah WhatsApp</h2>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
           <div className="rounded-md border border-border bg-surface p-3 text-xs">
-            <div className="text-muted-foreground">Sessão WAHA</div>
+            <div className="text-muted-foreground">Sessão WhatsApp</div>
             <div className="mt-1 font-mono text-sm">{snap?.whatsapp.session?.name ?? "—"}</div>
             <div className="mt-2 text-muted-foreground">Status</div>
             <div className="mt-1 flex items-center gap-2">
@@ -315,7 +315,7 @@ export function CommandCenter({ orgId, orgName }: { orgId: string; orgName: stri
           </div>
           <div className="rounded-md border border-border bg-surface p-3 text-xs">
             <div className="text-muted-foreground">Última mensagem enviada</div>
-            <div className="mt-1 font-mono text-[11px]">WAHA id: {snap?.whatsapp.lastOutboundExternalId ?? "—"}</div>
+            <div className="mt-1 font-mono text-[11px]">ID externo: {snap?.whatsapp.lastOutboundExternalId ?? "—"}</div>
             <div className="mt-1 text-muted-foreground">{snap?.whatsapp.lastOutboundAt ? relativeTime(snap.whatsapp.lastOutboundAt) : "—"}</div>
           </div>
         </div>
