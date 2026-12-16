@@ -27,11 +27,61 @@ on:
   pull_request:
   workflow_dispatch: {}
 
+concurrency:
+  # Never cancel an image publication or a release build.
+  group: images-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   REGISTRY: ghcr.io
 
 jobs:
+  scope:
+    uses: ./.github/workflows/change-scope.yml
+  publication-gate:
+    needs: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          DOCUMENTATION_ONLY: ${{ needs.scope.outputs.documentation_only }}
+        with:
+          script: |
+            if (context.eventName === 'pull_request') return;
+            if (context.eventName === 'push' && context.ref === 'refs/heads/main' &&
+                process.env.DOCUMENTATION_ONLY === 'true') return;
+            // Publication requires successful checks for the exact commit.
+            // A tag or manual dispatch without matching CI must fail closed.
+            for (let attempt = 0; attempt < 60; attempt++) {
+              let approved = true;
+              for (const workflow of ['ci.yml', 'e2e.yml', 'perf.yml']) {
+                const {data} = await github.rest.actions.listWorkflowRuns({
+                  ...context.repo, workflow_id: workflow, head_sha: context.sha, per_page: 100
+                });
+                const runs = data.workflow_runs.filter(r =>
+                  r.head_sha === context.sha && r.head_repository?.full_name ===
+                    context.payload.repository.full_name &&
+                  (r.event === 'push' || r.event === 'pull_request'));
+                if (!runs.some(r => r.status === 'completed' && r.conclusion === 'success')) {
+                  approved = false;
+                  if (runs.some(r => r.status === 'completed' && r.conclusion === 'failure')) {
+                    core.setFailed(workflow + ' failed for this commit'); return;
+                  }
+                }
+              }
+              if (approved) return;
+              await new Promise(resolve => setTimeout(resolve, 10000));
+            }
+            core.setFailed('No successful CI for the exact publication commit');
   build-and-push:
+    needs: [scope, publication-gate]
+    # Explicit releases and dispatches always build. Runbook-only main pushes
+    # and PRs do not need new images.
+    if: needs.scope.outputs.documentation_only != 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -114,6 +164,10 @@ jobs:
 
       - name: Build e push (imagem genérica — sem segredos)
         uses: docker/build-push-action@v7
+        env:
+          # The image digest and workflow logs remain available; BuildKit
+          # desktop records are not needed for deployment or rollback.
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -130,7 +184,7 @@ jobs:
           # Cache por imagem: as três têm camadas diferentes e um escopo único
           # faria uma sobrescrever o cache da outra a cada run.
           cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.name }}
           # Sem build-args de segredo: a imagem é genérica (NEXT_PUBLIC_* viram
           # placeholder; valores reais entram em runtime no VPS do usuário).
 
@@ -151,9 +205,14 @@ jobs:
     # justificativa do teste antecipa — "um job novo nasce sem bloco e herda o
     # default de novo".
     permissions: {}
-    needs: [build-and-push]
+    needs: [scope, publication-gate, build-and-push]
     steps:
       - name: Falhar se qualquer imagem não construiu
         run: |
           echo "resultado do build-and-push: ${{ needs.build-and-push.result }}"
-          [ "${{ needs.build-and-push.result }}" = "success" ]
+          [ "${{ needs.scope.result }}" = "success" ] || exit 1
+          [ "${{ needs.publication-gate.result }}" = "success" ] || exit 1
+          [ "${{ needs.build-and-push.result }}" = "success" ] && exit 0
+          [ "${{ needs.scope.outputs.documentation_only }}" = "true" ] && \
+            { [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "push" ]; } && \
+            [ "${{ needs.build-and-push.result }}" = "skipped" ]

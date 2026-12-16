@@ -219,3 +219,18 @@ Este repositório tem PRDs, specs, regras de negócio e doutrina escritos
 Se a regra não está escrita, diga que não está e pergunte — não preencha a lacuna com
 suposição plausível. Ao documentar, marque o que é `CONFIRMADO` (provado por código) e o
 que é `INFERIDO`.
+
+## Efficiency First — GitHub
+
+Não autorizar gastos adicionais, ampliar orçamento ou contratar serviços sem aprovação
+expressa. Priorizar DeskcommCRM e a homologação Athos. Não instalar runners ou
+infraestrutura adicional no PC. Preservar workflows de produção, segurança, backups
+e rollback. Suspender experimentos sem função operacional antes de novos builds.
+
+Runbooks exclusivos podem dispensar builds pesados mediante verificação do diff.
+Alterações de código, workflows, AGENTS e demais arquivos mantêm os gates completos.
+Não cancelar publicações em andamento. Imagens exigem CI, E2E e performance
+aprovados para o mesmo SHA; releases e dispatches explícitos exigem os mesmos gates.
+Build records temporários ficam desativados, e relatórios E2E de falha expiram em
+três dias. Não apagar imagens ou evidências sem verificar referências e rollback.
+Limpeza reduz armazenamento atual, sem recuperar consumo já acumulado.
