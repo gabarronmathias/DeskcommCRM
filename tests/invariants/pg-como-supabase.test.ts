@@ -195,6 +195,16 @@ describe("o adaptador distingue os desfechos que o PostgREST distingue", () => {
 });
 
 describe("UPDATE — implementado depois, e por pressão do próprio adaptador", () => {
+  it("neq no update restringe a escrita e devolve apenas linhas alteradas", async () => {
+    const primeira = await db.from("crm_pipelines").update({ name: "Bravo alterado" })
+      .eq("organization_id", ORG).eq("slug", "bravo").neq("name", "Bravo").select("name");
+    expect(primeira.error).toBeNull();
+    expect(primeira.data).toEqual([]);
+    const segunda = await db.from("crm_pipelines").update({ name: "Bravo alterado" })
+      .eq("organization_id", ORG).eq("slug", "bravo").neq("name", "Outro").select("name");
+    expect(segunda.error).toBeNull();
+    expect(segunda.data).toEqual([{ name: "Bravo alterado" }]);
+  });
   // `update` não existia; `patchContactHandler` o chamou e o adaptador ESTOUROU
   // em vez de devolver vazio. Foi o `naoImplementado` fazendo o trabalho dele:
   // se tivesse devolvido `{data:null,error:null}`, os 7 casos de

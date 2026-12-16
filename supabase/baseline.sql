@@ -15821,7 +15821,6 @@ revoke execute on function public.fn_food_public_catalog(text)
   from public, anon, authenticated;
 grant execute on function public.fn_food_public_catalog(text) to service_role;
 
--- ---- VARREDURA anon: fechamento auto-curativo do baseline ----
 -- ---- 20260928150000_0182_athos_order_projection_schema_repair ----
 -- Reassert minimum Athos projection schema for self-hosted installs that may
 -- have received the Athos migrations manually or out of sequence.
@@ -16050,6 +16049,7 @@ CREATE POLICY command_center_state_update ON public.command_center_state
 -- O dump concede EXECUTE em funções novas a anon por default. Como o baseline
 -- cresce por apêndice, este fechamento precisa permanecer depois de TODA DDL
 -- que crie função. O teste varredura-anon-e-o-ultimo-bloco vigia essa ordem.
+-- ---- VARREDURA anon: fechamento auto-curativo do baseline ----
 do $$
 declare
   f record;
